@@ -51,6 +51,37 @@ erDiagram
         int role_id PK,FK
         int permission_id PK,FK
     }
+    USERS ||--o{ PRODUCT_EVENTS : identifies
+    USERS ||--o{ AI_FEEDBACK : submits
+    USERS ||--o{ RESEARCH_SESSIONS : participates
+    PRODUCT_EVENTS {
+        int id PK
+        string event_id UK
+        string name
+        timestamp occurred_at
+        int user_id FK
+        string anonymous_id
+    }
+    EXPERIMENT_ASSIGNMENTS {
+        int id PK
+        string experiment_id
+        string subject_key
+        string variant
+    }
+    AI_FEEDBACK {
+        int id PK
+        int user_id FK
+        string news_slug
+        boolean useful
+        boolean factual_error
+    }
+    RESEARCH_SESSIONS {
+        string id PK
+        string experiment_id
+        string variant
+        int user_id FK
+        string anonymous_id
+    }
     NEWS {
         int id PK
         text url UK
@@ -113,6 +144,13 @@ erDiagram
 - `permissions`: `id` PK, `key` NN UNIQUE.
 - `user_roles`: составной PK и UNIQUE `(user_id, role_id)`, оба FK с cascade.
 - `role_permissions`: составной PK и UNIQUE `(role_id, permission_id)`, оба FK с cascade.
+
+### Product analytics and research
+
+- `product_events`: allowlisted telemetry; `event_id` UNIQUE, `name`, client event timestamp, optional authenticated `user_id` or pseudonymous `anonymous_id`, `session_id`, bounded scalar properties JSON, source and schema version. Это не хранилище текстов чата или свободных комментариев.
+- `experiment_assignments`: стабильное назначение варианта на пару `(experiment_id, subject_key)`; subject key — SHA-256 от user или anonymous ID, исходный идентификатор не хранится.
+- `ai_feedback`: одна структурированная оценка на `(user_id, news_slug)` с полями `useful` и `factual_error`; нет свободного текста.
+- `research_sessions`: метаданные consented pilot: вариант, новость, псевдонимный/авторизованный участник, server timestamps, длительность, correctness и rating. Текст выбранного ответа не сохраняется.
 
 ## Целостность и жизненный цикл
 

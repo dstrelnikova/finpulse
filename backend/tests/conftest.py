@@ -28,9 +28,11 @@ from app.domain.entities.chat_message import ChatMessage  # noqa: E402
 from app.domain.entities.news_block import NewsBlock, NewsIndicator  # noqa: E402
 from app.domain.entities.user import User  # noqa: E402
 from app.infrastructure.dependencies import (  # noqa: E402
+    get_analytics_repo,
     get_chat_repo,
     get_chat_session_repo,
     get_moex_service,
+    get_news_repo,
     get_public_news_feed_use_case,
     get_public_news_item_by_slug_use_case,
     get_public_news_item_use_case,
@@ -44,6 +46,7 @@ from app.presentation.api.me import router as me_router  # noqa: E402
 from app.presentation.api.meta import router as meta_router  # noqa: E402
 from app.presentation.api.public_moex import router as public_moex_router  # noqa: E402
 from app.presentation.api.public_news import router as public_news_router  # noqa: E402
+from app.presentation.api.analytics import router as analytics_router  # noqa: E402
 
 ROLE_PERMS = {
     "user": [
@@ -71,6 +74,7 @@ ROLE_PERMS = {
         "profile:update_own",
         "admin_users:assign_role",
         "admin_users:list",
+        "product_analytics:read",
     ],
 }
 
@@ -308,6 +312,50 @@ class FakeMoexService:
         }
 
 
+class FakeAnalyticsRepo:
+    def __init__(self):
+        self.events: list[dict] = []
+        self.completed: dict | None = None
+
+    def record(self, *, event: dict, user_id: int | None) -> bool:
+        self.events.append({"event": event, "user_id": user_id})
+        return True
+
+    def assignment(self, experiment_id: str, subject: str) -> str:
+        del experiment_id, subject
+        return "treatment"
+
+    def start_research(self, **kwargs) -> str:
+        del kwargs
+        return "research-session-1"
+
+    def get_research_session(self, session_id: str):
+        return SimpleNamespace(news_slug="market-brief") if session_id == "research-session-1" else None
+
+    def complete_research(self, **kwargs) -> bool:
+        self.completed = kwargs
+        return True
+
+    def overview(self, days: int) -> dict:
+        now = datetime.now(UTC)
+        return {
+            "period_start": now - timedelta(days=days), "period_end": now,
+            "active_users": 0, "sessions": 0, "new_registrations": 0, "activated_users": 0,
+            "activation_rate": None, "ai_analysis_views": 0, "ai_success_rate": None,
+            "funnel": [], "feedback_responses": 0, "feedback_useful_rate": None,
+            "factual_error_reports": 0, "research_started": 0, "research_completed": 0,
+            "experiment_variants": [],
+        }
+
+
+class FakeNewsRepo:
+    def get_public_by_slug(self, slug: str):
+        return SimpleNamespace(slug=slug) if slug == "market-brief" else None
+
+    def to_news_block_out(self, news):
+        return SimpleNamespace(summary="short summary")
+
+
 @pytest.fixture
 def fake_user_repo() -> InMemoryUserRepo:
     repo = InMemoryUserRepo()
@@ -365,7 +413,24 @@ def fake_moex_service() -> FakeMoexService:
 
 
 @pytest.fixture
-def test_app(fake_user_repo, fake_chat_repo, fake_chat_message_repo, fake_moex_service) -> FastAPI:
+def fake_analytics_repo() -> FakeAnalyticsRepo:
+    return FakeAnalyticsRepo()
+
+
+@pytest.fixture
+def fake_news_repo() -> FakeNewsRepo:
+    return FakeNewsRepo()
+
+
+@pytest.fixture
+def test_app(
+    fake_user_repo,
+    fake_chat_repo,
+    fake_chat_message_repo,
+    fake_moex_service,
+    fake_analytics_repo,
+    fake_news_repo,
+) -> FastAPI:
     app = FastAPI(title="FinPulse Test API")
     app.include_router(auth_router)
     app.include_router(chat_router)
@@ -374,11 +439,14 @@ def test_app(fake_user_repo, fake_chat_repo, fake_chat_message_repo, fake_moex_s
     app.include_router(meta_router)
     app.include_router(public_moex_router)
     app.include_router(public_news_router)
+    app.include_router(analytics_router)
 
     app.dependency_overrides[get_user_repo] = lambda: fake_user_repo
     app.dependency_overrides[get_chat_session_repo] = lambda: fake_chat_repo
     app.dependency_overrides[get_chat_repo] = lambda: fake_chat_message_repo
     app.dependency_overrides[get_moex_service] = lambda: fake_moex_service
+    app.dependency_overrides[get_analytics_repo] = lambda: fake_analytics_repo
+    app.dependency_overrides[get_news_repo] = lambda: fake_news_repo
     app.dependency_overrides[get_public_news_feed_use_case] = lambda: FakePublicNewsFeedUseCase()
     app.dependency_overrides[get_public_news_item_use_case] = lambda: FakePublicNewsItemUseCase()
     app.dependency_overrides[get_public_news_item_by_slug_use_case] = lambda: FakePublicNewsBySlugUseCase()

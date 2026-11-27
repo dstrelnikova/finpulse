@@ -38,6 +38,12 @@ export default function Landing() {
             >
               Котировки MOEX
             </Link>
+            <Link
+              to="/research/ai-summary"
+              className="inline-flex h-12 items-center justify-center rounded-md border border-blue-200 bg-blue-50 px-5 text-sm font-semibold text-blue-800 shadow-sm transition hover:bg-blue-100"
+            >
+              Посмотреть Research Mode
+            </Link>
           </div>
         </div>
 
@@ -66,6 +72,16 @@ export default function Landing() {
             </div>
           </section>
         </div>
+
+        <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-5 md:col-span-2">
+          <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Продуктовый подход</p>
+          <div className="mt-3 grid gap-3 md:grid-cols-3">
+            <div><h2 className="font-semibold">1. Уменьшаем шум</h2><p className="mt-1 text-sm leading-relaxed text-slate-600">Переводим новость в проверяемые факты, риски и ссылку на источник.</p></div>
+            <div><h2 className="font-semibold">2. Персонализируем</h2><p className="mt-1 text-sm leading-relaxed text-slate-600">Учитываем выбранные бумаги и сектора, не выдавая рекомендаций.</p></div>
+            <div><h2 className="font-semibold">3. Проверяем ценность</h2><p className="mt-1 text-sm leading-relaxed text-slate-600">Измеряем полезность AI через feedback и отдельный исследовательский сценарий.</p></div>
+          </div>
+          <p className="mt-4 border-t border-slate-100 pt-3 text-xs leading-relaxed text-slate-500">FinPulse носит информационный характер: AI-анализ не является инвестиционной рекомендацией и требует проверки первоисточника.</p>
+        </section>
       </section>
     </>
   )

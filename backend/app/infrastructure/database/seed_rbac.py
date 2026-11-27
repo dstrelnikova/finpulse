@@ -12,6 +12,7 @@ PERMISSIONS = [
     "profile:update_own",
     "admin_users:assign_role",
     "admin_users:list",
+    "product_analytics:read",
 ]
 
 ROLE_PERMS = {
@@ -40,6 +41,7 @@ ROLE_PERMS = {
         "profile:update_own",
         "admin_users:assign_role",
         "admin_users:list",
+        "product_analytics:read",
     ],
 }
 

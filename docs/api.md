@@ -25,6 +25,12 @@ Backend публикует OpenAPI 3 через FastAPI. При прямом dev
 | GET | `/chat` | JWT + `chat:use` | Default chat session |
 | GET | `/admin/users` | JWT + `admin_users:list` | Фильтры и пагинация пользователей |
 | PUT | `/admin/users/{user_id}/roles` | JWT + `admin_users:assign_role` | Замена ролей |
+| POST | `/analytics/events` | Public/JWT optional | Минимизированное продуктовое событие, 202 |
+| GET | `/admin/product-analytics/overview` | JWT + `product_analytics:read` | Агрегированные метрики и funnel |
+| POST | `/admin/product-analytics/sample-size` | JWT + `product_analytics:read` | Плановый размер выборки |
+| POST | `/research/ai-summary/start` | Public/JWT optional | Старт отдельного research scenario |
+| POST | `/research/ai-summary/{session_id}/complete` | Public | Сохранение структурированного результата задания |
+| PUT | `/ai-feedback` | JWT + `news:read` | Структурированная оценка AI-разбора |
 
 `/robots.txt` и `/sitemap.xml` возвращают text/XML и исключены из OpenAPI.
 
@@ -83,6 +89,14 @@ Query `limit` default 12, вручную ограничивается 1–20. О
 `GET /admin/users`: `q` 1–200, `role` до 64, `sort_by=created_at|email|role`, `sort_dir=asc|desc`, `page>=1`, `page_size=1..100`. Ответ: `items`, `total`, `page`, `page_size`.
 
 `PUT /admin/users/{user_id}/roles` принимает `{"roles":["user"]}` (непустой массив). Успех 200; неизвестный пользователь/роль — 400; недостаток permission — 403.
+
+### Product analytics
+
+`POST /analytics/events` accepts an allowlisted event name, client UUID, timestamp from the last seven days (or at most one day in the future), session/anonymous ID and at most 12 short scalar properties. Passwords, tokens, email, chat message/content and comments are rejected. Repeated `event_id` is idempotent and returns `{"accepted":false,"duplicate":true}` with 202.
+
+`GET /admin/product-analytics/overview?days=7` is admin-only through the dedicated permission and returns aggregates only. It is not a cohort/retention claim when there are too few events. `POST /admin/product-analytics/sample-size` accepts a pre-specified continuous (`std_dev`, `absolute_mde`) or binary (`baseline`, `expected`) metric and alpha/power; it is a fixed-horizon planning estimate, not a sequential stopping rule.
+
+`POST /research/ai-summary/start` creates a one-off pilot session with the participant's stable A/B variant. Completion derives elapsed time from server timestamps and correctness from a fixed answer-option ID; it stores only correctness and a 1–5 usefulness rating, never answer text. `PUT /ai-feedback` is available only to an authenticated user with `news:read`, is upserted per user/news item, and stores useful/error booleans only.
 
 ## Swagger/OpenAPI review
 

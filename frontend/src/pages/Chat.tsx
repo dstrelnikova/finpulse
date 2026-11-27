@@ -3,6 +3,7 @@ import Message from "../components/Message";
 import SeoHead from "../components/SeoHead";
 import { clearChatHistory, getChatHistory, listChats, sendChatMessage } from "../api/chat";
 import { getApiErrorDetail } from "../api/errors";
+import { trackEvent } from "../utils/analytics";
 
 type MessageType = {
   id: number;
@@ -115,6 +116,7 @@ export default function Chat() {
     ]);
     setLoading(true);
     setIsTyping(true);
+    trackEvent("chat_message_sent");
 
     try {
       const response = await sendChatMessage({ message: userText, chat_id: selectedChatId });
@@ -128,6 +130,7 @@ export default function Chat() {
           isBot: true,
         },
       ]);
+      trackEvent("chat_response_completed");
     } catch (err: unknown) {
       console.error("Ошибка отправки сообщения", err);
       const detail = getApiErrorDetail(err);
@@ -136,6 +139,7 @@ export default function Chat() {
           ? "Модель чата временно недоступна. Попробуйте ещё раз через минуту."
           : "Не удалось отправить сообщение"
       );
+      trackEvent("chat_response_failed");
     } finally {
       setIsTyping(false);
       setLoading(false);

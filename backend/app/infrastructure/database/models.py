@@ -155,3 +155,85 @@ class News(Base):
         # Для быстрых выборок "последние публичные"
         Index("ix_news_public_created", "is_public", "created_at"),
     )
+
+
+class ProductEventModel(Base):
+    """Privacy-minimised product telemetry; event properties are a small JSON object."""
+
+    __tablename__ = "product_events"
+
+    id = Column(Integer, primary_key=True)
+    event_id = Column(String(64), nullable=False, unique=True, index=True)
+    name = Column(String(64), nullable=False, index=True)
+    occurred_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    anonymous_id = Column(String(64), nullable=True, index=True)
+    session_id = Column(String(64), nullable=False, index=True)
+    properties_json = Column(Text, nullable=False, server_default="{}")
+    schema_version = Column(Integer, nullable=False, server_default="1")
+    source = Column(String(32), nullable=False, server_default="web")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_product_events_name_occurred", "name", "occurred_at"),
+        CheckConstraint("length(name) > 0", name="product_events_name_nonempty"),
+    )
+
+
+class ExperimentAssignmentModel(Base):
+    """One stable variant per experiment and pseudonymous participant."""
+
+    __tablename__ = "experiment_assignments"
+
+    id = Column(Integer, primary_key=True)
+    experiment_id = Column(String(64), nullable=False, index=True)
+    subject_key = Column(String(64), nullable=False)
+    variant = Column(String(16), nullable=False)
+    assigned_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("experiment_id", "subject_key", name="uq_experiment_subject"),
+        CheckConstraint("variant IN ('control', 'treatment')", name="experiment_variant_check"),
+    )
+
+
+class AiFeedbackModel(Base):
+    """Structured feedback only; free-text is deliberately excluded from the MVP."""
+
+    __tablename__ = "ai_feedback"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    news_slug = Column(String(512), nullable=False, index=True)
+    useful = Column(Boolean, nullable=False)
+    factual_error = Column(Boolean, nullable=False, server_default="false")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+
+    __table_args__ = (UniqueConstraint("user_id", "news_slug", name="uq_ai_feedback_user_news"),)
+
+
+class ResearchSessionModel(Base):
+    """Pilot research outcomes without answer text or other sensitive free-form data."""
+
+    __tablename__ = "research_sessions"
+
+    id = Column(String(64), primary_key=True)
+    experiment_id = Column(String(64), nullable=False, index=True)
+    variant = Column(String(16), nullable=False)
+    news_slug = Column(String(512), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    anonymous_id = Column(String(64), nullable=True, index=True)
+    started_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    completion_seconds = Column(Integer, nullable=True)
+    answer_correct = Column(Boolean, nullable=True)
+    usefulness_rating = Column(Integer, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("variant IN ('control', 'treatment')", name="research_variant_check"),
+        CheckConstraint("completion_seconds IS NULL OR completion_seconds >= 0", name="research_duration_check"),
+        CheckConstraint(
+            "usefulness_rating IS NULL OR usefulness_rating BETWEEN 1 AND 5",
+            name="research_rating_check",
+        ),
+    )

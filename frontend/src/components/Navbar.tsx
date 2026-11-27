@@ -90,6 +90,7 @@ export default function Navbar() {
           <div className="hidden items-center gap-1 md:flex">
             <Link to="/news/public">Новости</Link>
             <Link to="/market/moex">MOEX</Link>
+            <Link to="/research/ai-summary">Research</Link>
 
             {isLoading ? (
               <span className="px-3 py-2 text-sm text-slate-400">Проверка...</span>
@@ -98,6 +99,7 @@ export default function Navbar() {
                 {hasPermission("chat:use") && <Link to="/chat">Чат</Link>}
                 {hasPermission("profile:read_own") && <Link to="/profile">Профиль</Link>}
                 {hasRole("admin") && <Link to="/admin/users">Управление</Link>}
+                {hasPermission("product_analytics:read") && <Link to="/admin/product-analytics">Аналитика</Link>}
                 <button
                   type="button"
                   onClick={() => setIsLogoutOpen(true)}
@@ -125,6 +127,7 @@ export default function Navbar() {
             <div className="grid gap-1">
               <Link to="/news/public" onClick={() => setIsMenuOpen(false)}>Новости</Link>
               <Link to="/market/moex" onClick={() => setIsMenuOpen(false)}>MOEX</Link>
+              <Link to="/research/ai-summary" onClick={() => setIsMenuOpen(false)}>Research</Link>
 
               {isLoading ? (
                 <span className="px-3 py-2 text-sm text-slate-400">Проверка сессии...</span>
@@ -133,6 +136,7 @@ export default function Navbar() {
                   {hasPermission("chat:use") && <Link to="/chat" onClick={() => setIsMenuOpen(false)}>Чат</Link>}
                   {hasPermission("profile:read_own") && <Link to="/profile" onClick={() => setIsMenuOpen(false)}>Профиль</Link>}
                   {hasRole("admin") && <Link to="/admin/users" onClick={() => setIsMenuOpen(false)}>Управление</Link>}
+                  {hasPermission("product_analytics:read") && <Link to="/admin/product-analytics" onClick={() => setIsMenuOpen(false)}>Аналитика</Link>}
                   <button
                     type="button"
                     onClick={() => {

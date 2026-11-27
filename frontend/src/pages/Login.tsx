@@ -4,6 +4,7 @@ import { loginUser } from "../api/auth";
 import { useAuth } from "../context/AuthContext";
 import SeoHead from "../components/SeoHead";
 import { getApiErrorMessage } from "../api/errors";
+import { trackEvent } from "../utils/analytics";
 
 export default function Login() {
   const [email, setEmail] = useState("");
@@ -26,6 +27,8 @@ export default function Login() {
         accessToken: data.access_token,
         refreshToken: data.refresh_token,
       });
+
+      trackEvent("login_completed");
 
       navigate("/profile");
     } catch (err: unknown) {

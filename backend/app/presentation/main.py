@@ -23,6 +23,7 @@ from app.presentation.api.public_moex import router as public_moex_router
 from app.presentation.api.seo import router as seo_router
 from app.presentation.api.summary import router as summary_router
 from app.presentation.api.public_news import router as public_news
+from app.presentation.api.analytics import router as analytics_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -87,6 +88,7 @@ app.include_router(admin_users_router)
 app.include_router(public_news)
 app.include_router(public_moex_router)
 app.include_router(seo_router)
+app.include_router(analytics_router)
 
 
 @app.get("/")

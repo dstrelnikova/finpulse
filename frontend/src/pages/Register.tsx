@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { registerUser } from "../api/auth";
 import SeoHead from "../components/SeoHead";
 import { getApiErrorMessage } from "../api/errors";
+import { trackEvent } from "../utils/analytics";
 
 const Register: React.FC = () => {
   const navigate = useNavigate();
@@ -29,9 +30,12 @@ const Register: React.FC = () => {
 
     setErrorMsg(null);
     setSubmitting(true);
+    trackEvent("registration_started");
 
     try {
       await registerUser({ name, email, password });
+
+      trackEvent("registration_completed");
 
       // MVP: после регистрации отправляем на логин
       // (можно заменить на onboarding/profile позже)

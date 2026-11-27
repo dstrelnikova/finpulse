@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import SeoHead from "../components/SeoHead";
 import { getPublicNewsItemBySlug, NewsItem } from "../api/news";
 import { getApiErrorStatus } from "../api/errors";
+import { trackEvent } from "../utils/analytics";
 
 const NewsCard = React.lazy(() => import("../components/NewsCard"));
 const SITE_URL = import.meta.env.VITE_SITE_URL ?? "http://localhost:3000";
@@ -21,6 +22,7 @@ export default function PublicNewsItem() {
         setErrorMsg(null);
         const data = await getPublicNewsItemBySlug(slug);
         setItem(data);
+        trackEvent("news_detail_viewed", { news_slug: slug });
       } catch (err: unknown) {
         console.error("Ошибка загрузки публичной новости", err);
         setErrorMsg(getApiErrorStatus(err) === 404 ? "Новость не найдена." : "Ошибка загрузки новости.");
@@ -80,9 +82,11 @@ export default function PublicNewsItem() {
         )}
 
         {!loading && !errorMsg && item && (
-          <Suspense fallback={<p className="text-sm text-gray-500">Подгружаю карточку...</p>}>
-            <NewsCard item={item} />
-          </Suspense>
+          <>
+            <Suspense fallback={<p className="text-sm text-gray-500">Подгружаю карточку...</p>}>
+              <NewsCard item={item} />
+            </Suspense>
+          </>
         )}
       </section>
     </>

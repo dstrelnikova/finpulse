@@ -21,6 +21,7 @@ from app.application.use_cases.public_news.public_news import (
 )
 from app.infrastructure.database.news_repo_impl import NewsRepositorySQL
 from app.infrastructure.moex.moex_service import MoexService
+from app.infrastructure.database.analytics_repo_impl import AnalyticsRepositorySQL
 
 
 def get_user_repo() -> IUserRepository:
@@ -68,6 +69,10 @@ def get_news_repo() -> NewsRepositorySQL:
 
 def get_moex_service() -> MoexService:
     return MoexService()
+
+
+def get_analytics_repo() -> AnalyticsRepositorySQL:
+    return AnalyticsRepositorySQL()
 
 
 def get_news_feed_use_case(

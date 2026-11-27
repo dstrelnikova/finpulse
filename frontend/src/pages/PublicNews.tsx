@@ -1,7 +1,12 @@
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import SeoHead from "../components/SeoHead";
 import { getPublicNewsFeed, type Confidence, type Impact, type NewsItem } from "../api/news";
 import { getApiErrorStatus } from "../api/errors";
+import { getProfile, ProfileData } from "../api/profile";
+import { SECTOR_LABELS } from "../constants/dicts";
+import { useAuth } from "../context/AuthContext";
+import { trackEvent, trackOnce } from "../utils/analytics";
 
 import { lazy } from "react";
 
@@ -45,6 +50,9 @@ export default function PublicNews() {
   const [activeFilter, setActiveFilter] = useState<ImpactFilter>("all");
   const [sortMode, setSortMode] = useState<SortMode>("important");
   const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null);
+  const [profile, setProfile] = useState<ProfileData | null>(null);
+  const feedTracked = useRef(false);
+  const { auth } = useAuth();
 
   const loadNews = async (ignoreCache = false) => {
     try {
@@ -54,6 +62,7 @@ export default function PublicNews() {
       if (!ignoreCache && cachedFeed && Date.now() - cachedFeed.at < CACHE_TTL_MS) {
         setNews(cachedFeed.items);
         setLastLoadedAt(cachedFeed.at);
+        trackOnce("news_feed_viewed", "news_feed_viewed", { source: "public_feed" });
         return;
       }
 
@@ -62,6 +71,10 @@ export default function PublicNews() {
       cachedFeed = { at: loadedAt, items };
       setNews(items);
       setLastLoadedAt(loadedAt);
+      if (!feedTracked.current) {
+        trackOnce("news_feed_viewed", "news_feed_viewed", { source: "public_feed" });
+        feedTracked.current = true;
+      }
     } catch (err: unknown) {
       console.error("Ошибка загрузки публичных новостей", err);
       if (getApiErrorStatus(err) === 503) {
@@ -77,6 +90,11 @@ export default function PublicNews() {
   useEffect(() => {
     void loadNews();
   }, []);
+
+  useEffect(() => {
+    if (auth.status !== "authenticated") { setProfile(null); return; }
+    void getProfile().then(setProfile).catch(() => setProfile(null));
+  }, [auth.status]);
 
   const stats = useMemo(() => {
     const positive = news.filter((item) => item.indicator?.impact === "positive").length;
@@ -105,6 +123,18 @@ export default function PublicNews() {
       })
       .map(({ item }) => item);
   }, [activeFilter, news, sortMode]);
+
+  const personalisedNews = useMemo(() => {
+    if (!profile || (!(profile.sectors?.length) && !(profile.tickers?.length))) return [];
+    const terms = [
+      ...(profile.tickers ?? []),
+      ...(profile.sectors ?? []).flatMap((sector) => [sector, SECTOR_LABELS[sector] ?? sector]),
+    ].map((value) => value.toLowerCase());
+    return news.filter((entry) => {
+      const text = [entry.title, entry.summary, ...(entry.affected_segments ?? [])].join(" ").toLowerCase();
+      return terms.some((term) => text.includes(term));
+    }).slice(0, 3);
+  }, [news, profile]);
 
   const filterCounts = useMemo<Record<ImpactFilter, number>>(
     () => ({
@@ -200,6 +230,16 @@ export default function PublicNews() {
           )}
         </header>
 
+        {profile && (
+          <section className="rounded-lg border border-blue-100 bg-blue-50 p-4 shadow-sm sm:p-5">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div><p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Ваша повестка</p><p className="mt-1 text-sm text-blue-950">{personalisedNews.length ? "Материалы, где встречаются ваши выбранные тикеры или сектора." : "Пока не нашлось точных совпадений по вашему фокусу."}</p></div>
+              <Link to="/profile" className="text-sm font-semibold text-blue-800 underline">Настроить фокус</Link>
+            </div>
+            {personalisedNews.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{personalisedNews.map((entry) => <Link key={entry.slug} to={`/news/public/${entry.slug}`} className="rounded border border-blue-200 bg-white px-2.5 py-1.5 text-sm font-medium text-blue-900 hover:bg-blue-100">{entry.title}</Link>)}</div>}
+          </section>
+        )}
+
         {!loading && !errorMsg && news.length > 0 && (
           <section className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -208,7 +248,7 @@ export default function PublicNews() {
                   <button
                     key={mode.value}
                     type="button"
-                    onClick={() => setSortMode(mode.value)}
+                    onClick={() => { setSortMode(mode.value); trackEvent("filter_applied", { filter: "sort", value: mode.value }); }}
                     className={
                       "h-9 whitespace-nowrap rounded-md border px-3 text-sm font-semibold transition " +
                       (sortMode === mode.value
@@ -226,7 +266,7 @@ export default function PublicNews() {
                   <button
                     key={filter.value}
                     type="button"
-                    onClick={() => setActiveFilter(filter.value)}
+                    onClick={() => { setActiveFilter(filter.value); trackEvent("filter_applied", { filter: "impact", value: filter.value }); }}
                     className={
                       "h-9 whitespace-nowrap rounded-md border px-3 text-sm font-semibold transition " +
                       (activeFilter === filter.value

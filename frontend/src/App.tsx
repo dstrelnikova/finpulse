@@ -9,6 +9,8 @@ import Profile from "./pages/Profile";
 import Login from "./pages/Login";
 import Register from "./pages/Register";
 import AdminUsers from "./pages/AdminUsers";
+import ProductAnalytics from "./pages/ProductAnalytics";
+import ResearchAiSummary from "./pages/ResearchAiSummary";
 import NotFound from "./pages/NotFound";
 
 import Navbar from "./components/Navbar";
@@ -40,6 +42,7 @@ export default function App() {
           <Route path="/news/public" element={<PublicNews />} />
           <Route path="/news/public/:slug" element={<PublicNewsItem />} />
           <Route path="/market/moex" element={<MoexMarket />} />
+          <Route path="/research/ai-summary" element={<ResearchAiSummary />} />
 
           <Route
             path="/chat"
@@ -76,6 +79,7 @@ export default function App() {
               </RequirePermission>
             }
           />
+          <Route path="/admin/product-analytics" element={<RequirePermission permission="product_analytics:read"><ProductAnalytics /></RequirePermission>} />
 
           <Route path="*" element={<NotFound />} />
         </Routes>

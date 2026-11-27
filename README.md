@@ -2,6 +2,15 @@
 
 FinPulse — full-stack приложение, которое собирает финансовые новости, выделяет ключевые факты и объясняет их возможное влияние на российский рынок. Пользователь получает публичную новостную ленту, котировки ликвидных бумаг, персональные материалы и чат с AI-ассистентом.
 
+## Product case status
+
+FinPulse is also an honest AI Product Management case. The repository now contains a product-discovery framework, privacy-minimised event tracking, an admin-only aggregate dashboard, an implemented pilot path with stable assignment for the first research experiment, and a reproducible **synthetic** A/B-learning dataset. These are not claims of completed interviews, live experiment results, revenue, or production LLM evaluation.
+
+- Product discovery and metrics: [`docs/product/`](docs/product/)
+- Portfolio narrative: [product case study](docs/portfolio/product-case-study.md), [interview guide](docs/portfolio/interview-guide.md), [demo scenario](docs/portfolio/demo-scenario.md)
+- Synthetic A/B case: [`analytics/experiments/ai_summary_impact/`](analytics/experiments/ai_summary_impact/)
+- AI evaluation methodology (not run): [`analytics/ai_evaluation/`](analytics/ai_evaluation/)
+
 Приложение объединяет обработку финансовых данных, LLM-интеграции, API и пользовательский интерфейс. FinPulse не является инвестиционной рекомендацией и не использует реальные средства пользователей.
 
 ## Что реализовано

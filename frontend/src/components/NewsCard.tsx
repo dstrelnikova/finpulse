@@ -1,5 +1,9 @@
+import { useEffect, useRef, useState } from "react";
 import type { NewsItem, Impact, Confidence } from "../api/news";
 import { openExternalUrl } from "../utils/openExternalUrl";
+import { trackEvent } from "../utils/analytics";
+import { saveAiFeedback } from "../api/analytics";
+import { useAuth } from "../context/AuthContext";
 
 type Props = {
   item: NewsItem;
@@ -113,6 +117,26 @@ function formatNewsDate(asof: string | null) {
 }
 
 export default function NewsCard({ item }: Props) {
+  const { hasPermission } = useAuth();
+  const [feedbackStatus, setFeedbackStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const cardRef = useRef<HTMLElement>(null);
+  const analysisTracked = useRef(false);
+
+  useEffect(() => {
+    const element = cardRef.current;
+    const storageKey = `finpulse_ai_viewed:${item.slug}`;
+    if (!element || analysisTracked.current || sessionStorage.getItem(storageKey)) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting && entry.intersectionRatio >= 0.5 && !analysisTracked.current) {
+        analysisTracked.current = true;
+        sessionStorage.setItem(storageKey, "1");
+        trackEvent("ai_analysis_viewed", { news_slug: item.slug });
+        observer.disconnect();
+      }
+    }, { threshold: 0.5 });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [item.slug]);
   const ind = item.indicator;
   const newsDate = formatNewsDate(item.asof);
   const importance: Confidence = ind?.importance ?? ind?.confidence ?? "low";
@@ -147,7 +171,7 @@ export default function NewsCard({ item }: Props) {
   const accentClass = ind ? CARD_ACCENT[ind.impact] : "border-l-blue-400";
 
   return (
-    <article className={`rounded-lg border border-l-4 border-slate-200 bg-white p-4 shadow-sm transition hover:border-slate-300 hover:shadow-md ${accentClass}`}>
+    <article ref={cardRef} className={`rounded-lg border border-l-4 border-slate-200 bg-white p-4 shadow-sm transition hover:border-slate-300 hover:shadow-md ${accentClass}`}>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium uppercase text-gray-500">
@@ -159,14 +183,12 @@ export default function NewsCard({ item }: Props) {
               </>
             )}
           </p>
-          <h3 className="mt-1 text-lg font-semibold leading-snug text-gray-950 break-words">
-            {item.title}
-          </h3>
+          <h3 className="mt-1 text-lg font-semibold leading-snug text-gray-950 break-words">{item.title}</h3>
         </div>
 
         <button
           type="button"
-          onClick={() => void openExternalUrl(item.url)}
+          onClick={() => { trackEvent("source_link_clicked", { news_slug: item.slug }); void openExternalUrl(item.url); }}
           disabled={!item.url}
           className="h-9 self-start whitespace-nowrap rounded-md border border-slate-200 px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -271,6 +293,45 @@ export default function NewsCard({ item }: Props) {
           </section>
         )}
       </div>
+
+      {hasPermission("news:read") && (
+        <InlineFeedback
+          status={feedbackStatus}
+          onSend={async (useful, factualError) => {
+            setFeedbackStatus("saving");
+            try {
+              await saveAiFeedback({ news_slug: item.slug, useful, factual_error: factualError });
+              trackEvent("feedback_submitted", { useful, factual_error: factualError });
+              setFeedbackStatus("saved");
+            } catch {
+              setFeedbackStatus("error");
+            }
+          }}
+        />
+      )}
     </article>
+  );
+}
+
+function InlineFeedback({
+  status,
+  onSend,
+}: {
+  status: "idle" | "saving" | "saved" | "error";
+  onSend: (useful: boolean, factualError: boolean) => Promise<void>;
+}) {
+  if (status === "saved") {
+    return <p className="mt-4 border-t border-slate-100 pt-3 text-xs text-green-700">Спасибо - оценка сохранена.</p>;
+  }
+  return (
+    <div className="mt-4 flex flex-col gap-2 border-t border-slate-100 pt-3 sm:flex-row sm:items-center sm:justify-between">
+      <div><p className="text-sm font-semibold text-slate-800">Полезен этот AI-разбор?</p><p className="text-xs text-slate-500">Оценка без комментария - никаких личных данных.</p></div>
+      <div className="flex flex-wrap gap-2">
+        <button disabled={status === "saving"} onClick={() => void onSend(true, false)} className="rounded border border-green-200 bg-green-50 px-2.5 py-1.5 text-xs font-semibold text-green-800 disabled:opacity-50">Да</button>
+        <button disabled={status === "saving"} onClick={() => void onSend(false, false)} className="rounded border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-50">Не очень</button>
+        <button disabled={status === "saving"} onClick={() => void onSend(false, true)} className="rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-800 disabled:opacity-50">Есть ошибка</button>
+      </div>
+      {status === "error" && <p className="text-xs text-red-700">Не удалось сохранить.</p>}
+    </div>
   );
 }
