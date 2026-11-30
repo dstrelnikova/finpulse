@@ -10,6 +10,10 @@ from app.application.services.public_news_scheduler import (
     start_public_news_scheduler,
     stop_public_news_scheduler,
 )
+from app.application.services.data_retention_scheduler import (
+    start_data_retention_scheduler,
+    stop_data_retention_scheduler,
+)
 from app.infrastructure.database.base import Base, engine
 from app.infrastructure.database.seed_rbac import seed_rbac
 from app.infrastructure.middleware import ErrorHandlingMiddleware, LoggingMiddleware
@@ -59,11 +63,13 @@ def startup():
     Base.metadata.create_all(bind=engine)
     seed_rbac(admin_email=getattr(settings, "ADMIN_EMAIL", None))
     start_public_news_scheduler()
+    start_data_retention_scheduler()
 
 
 @app.on_event("shutdown")
 def shutdown():
     stop_public_news_scheduler()
+    stop_data_retention_scheduler()
 
 
 app.add_middleware(

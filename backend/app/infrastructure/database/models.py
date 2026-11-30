@@ -237,3 +237,23 @@ class ResearchSessionModel(Base):
             name="research_rating_check",
         ),
     )
+
+
+class ResearchConsentModel(Base):
+    """Pseudonymous, time-limited consent state for the voluntary research pilot."""
+
+    __tablename__ = "research_consents"
+
+    id = Column(Integer, primary_key=True)
+    experiment_id = Column(String(64), nullable=False, index=True)
+    subject_key = Column(String(64), nullable=False)
+    status = Column(String(16), nullable=False)
+    deletion_token_hash = Column(String(64), nullable=False)
+    granted_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    withdrawn_at = Column(DateTime(timezone=True), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+
+    __table_args__ = (
+        UniqueConstraint("experiment_id", "subject_key", name="uq_research_consent_subject"),
+        CheckConstraint("status IN ('active', 'withdrawn')", name="research_consent_status_check"),
+    )

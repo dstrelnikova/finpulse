@@ -2,7 +2,6 @@ import React, { createContext, useContext, useEffect, useMemo, useState } from "
 import { getMe, Me } from "../api/me";
 import { clearTokens, getAccessToken, setTokens as storeTokens } from "../api/client";
 import { logoutUser } from "../api/auth";
-import { trackOnce } from "../utils/analytics";
 
 type AuthState =
   | { status: "loading" }
@@ -48,7 +47,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   useEffect(() => {
-    trackOnce("session_started", "session_started");
     void loadMe();
   }, []);
 

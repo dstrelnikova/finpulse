@@ -1,62 +1,144 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
-import { completeAiSummaryResearch, startAiSummaryResearch, type ResearchStart } from "../api/analytics";
-import { getPublicNewsFeed, type NewsItem } from "../api/news";
-import { anonymousId, trackEvent, trackOnce } from "../utils/analytics";
-
-type Phase = "consent" | "reading" | "question" | "done";
-type AnswerOption = "supported_fact" | "guaranteed_growth" | "investment_recommendation";
-const NewsCard = lazy(() => import("../components/NewsCard"));
+import { useEffect, useRef, useState } from "react";
+import {
+  completeAiSummaryResearch,
+  grantAiSummaryResearchConsent,
+  startAiSummaryResearch,
+  withdrawAiSummaryResearch,
+  type ResearchStart,
+} from "../api/analytics";
+import {
+  clearResearchDeletionToken,
+  researchParticipantIdIsPersisted,
+  researchDeletionToken,
+  researchParticipantId,
+  storeResearchDeletionToken,
+  trackEvent,
+  trackOnce,
+} from "../utils/analytics";
 
 export default function ResearchAiSummary() {
-  const [item, setItem] = useState<NewsItem | null>(null);
   const [research, setResearch] = useState<ResearchStart | null>(null);
-  const [phase, setPhase] = useState<Phase>("consent");
-  const [answer, setAnswer] = useState<AnswerOption | null>(null);
+  const [phase, setPhase] = useState("consent");
+  const [consentActive, setConsentActive] = useState(() => Boolean(researchDeletionToken()));
+  const [consentGrantedAt, setConsentGrantedAt] = useState<string | null>(null);
+  const [answer, setAnswer] = useState("");
   const [rating, setRating] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const [error, setError] = useState("");
 
-  useEffect(() => { void getPublicNewsFeed(3).then((data) => setItem(data[0] ?? null)).catch(() => setError("Не удалось загрузить материал для задания.")); }, []);
   useEffect(() => {
-    if (phase !== "reading" || !research || !item) return;
-    trackOnce(
-      `experiment_exposed:${research.session_id}`,
-      "experiment_exposed",
-      { experiment_id: research.experiment_id, variant: research.variant },
-    );
-  }, [item, phase, research]);
-  const options = useMemo(() => [
-    { id: "supported_fact" as const, label: item?.summary ?? item?.bullets?.[0] ?? "" },
-    { id: "guaranteed_growth" as const, label: "Новость гарантирует рост стоимости всех активов на рынке." },
-    { id: "investment_recommendation" as const, label: "Материал является персональной инвестиционной рекомендацией." },
-  ], [item]);
+    if (phase !== "reading" || !research) return;
+    const frame = requestAnimationFrame(() => {
+      void trackOnce(`experiment_exposed:${research.session_id}`, "experiment_exposed",
+        { experiment_id: research.experiment_id, variant: research.variant },
+        { anonymousId: researchParticipantId(), sessionId: research.session_id, consentGrantedAt: consentGrantedAt ?? undefined });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [phase, research, consentGrantedAt]);
 
   async function begin() {
-    if (!item) return;
+    if (pending.current) return;
+    pending.current = true; setBusy(true); setError("");
     try {
-      setError(null);
-      const created = await startAiSummaryResearch(item.slug, anonymousId());
+      const participantId = researchParticipantId();
+      const consent = await grantAiSummaryResearchConsent(participantId);
+      setConsentGrantedAt(consent.granted_at);
+      const tokenPersisted = storeResearchDeletionToken(consent.deletion_token);
+      setConsentActive(true);
+      if (!tokenPersisted || !researchParticipantIdIsPersisted()) {
+        try {
+          await withdrawAiSummaryResearch(participantId, consent.deletion_token);
+          clearResearchDeletionToken();
+          setConsentActive(false);
+          setConsentGrantedAt(null);
+          setError("Для участия нужно разрешить сохранение research ID и кода удаления в browser storage. Согласие отозвано.");
+        } catch {
+          setError("Browser storage недоступен, и согласие пока не удалось отозвать. Не закрывайте страницу и повторите отзыв.");
+        }
+        return;
+      }
+      const created = await startAiSummaryResearch("research-bond-v1", participantId);
       setResearch(created); setPhase("reading");
-      trackEvent("research_task_started", { variant: created.variant, news_slug: item.slug });
-    } catch { setError("Не удалось начать исследовательский сценарий. Попробуйте ещё раз."); }
+      void trackEvent("research_task_started", { variant: created.variant, task_id: created.task_id },
+        { anonymousId: participantId, sessionId: created.session_id, consentGrantedAt: consent.granted_at });
+    } catch { setError("Не удалось начать задание. Попробуйте ещё раз."); }
+    finally { pending.current = false; setBusy(false); }
+  }
+
+  async function withdraw() {
+    const deletionToken = researchDeletionToken();
+    if (!deletionToken || pending.current) {
+      setError("Код удаления недоступен. После очистки данных браузера удалить прежнее участие из этого браузера нельзя.");
+      return;
+    }
+    pending.current = true; setBusy(true); setError("");
+    try {
+      await withdrawAiSummaryResearch(researchParticipantId(), deletionToken);
+      clearResearchDeletionToken();
+      setConsentActive(false);
+      setConsentGrantedAt(null);
+      setResearch(null); setAnswer(""); setRating(0); setPhase("withdrawn");
+    } catch { setError("Не удалось отозвать согласие. Попробуйте ещё раз."); }
+    finally { pending.current = false; setBusy(false); }
   }
 
   async function finish() {
-    if (!research || !answer || !rating) return;
+    if (!research || !answer || !rating || pending.current) return;
+    pending.current = true; setBusy(true); setError("");
     try {
-      const result = await completeAiSummaryResearch(research.session_id, { answer_option: answer, usefulness_rating: rating, anonymous_id: anonymousId() });
-      if (!result.data.saved) throw new Error("research result was not saved");
-      trackEvent("research_task_completed", { variant: research.variant, usefulness_rating: rating });
+      const result = await completeAiSummaryResearch(research.session_id,
+        { answer_option: answer, usefulness_rating: rating, anonymous_id: researchParticipantId() });
+      if (!result.data.saved) throw new Error("not saved");
       setPhase("done");
-    } catch { setError("Не удалось сохранить результат. Проверьте соединение и повторите попытку."); }
+      void trackEvent("research_task_completed", { variant: research.variant },
+        { anonymousId: researchParticipantId(), sessionId: research.session_id, consentGrantedAt: consentGrantedAt ?? undefined });
+    } catch { setError("Не удалось сохранить результат. Сессия могла истечь или уже завершиться."); }
+    finally { pending.current = false; setBusy(false); }
   }
 
-  return <section className="mx-auto max-w-4xl space-y-4">
-    <header className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"><p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Research mode · pilot</p><h1 className="mt-1 text-2xl font-bold">Как AI-разбор влияет на понимание новости</h1><p className="mt-2 text-sm leading-relaxed text-slate-600">Короткий учебный сценарий. Он не даёт инвестиционных рекомендаций и не собирает текстовые ответы, контактные данные или финансовые данные.</p></header>
-    {error && <p className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-    {phase === "consent" && <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"><h2 className="text-lg font-semibold">Участие</h2><ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-slate-600"><li>Вы увидите одну новость и ответите на вопрос по её содержанию.</li><li>Сохраняются только вариант, длительность, корректность и оценка полезности.</li><li>Можно закрыть страницу в любой момент; незавершённый сценарий не считается результатом.</li></ul><button disabled={!item} onClick={() => void begin()} className="mt-5 rounded-md bg-slate-950 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Начать задание</button></section>}
-    {phase === "reading" && item && research && <section className="space-y-4"><div className="rounded-lg border border-blue-100 bg-blue-50 p-4 text-sm text-blue-900"><b>Задание:</b> изучите материал и затем выберите факт, который прямо подтверждён в новости. {research.variant === "treatment" ? "В этом варианте дополнительно доступен структурированный AI-разбор." : "В этом варианте доступен базовый материал и ссылка на источник."}</div><article className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"><p className="text-xs font-semibold uppercase text-slate-500">{item.source}</p><h2 className="mt-1 text-xl font-semibold">{item.title}</h2><p className="mt-4 text-sm leading-relaxed text-slate-700">{item.summary}</p><a onClick={() => trackEvent("source_link_clicked", { news_slug: item.slug })} className="mt-4 inline-block text-sm font-semibold text-blue-700 underline" href={item.url} target="_blank" rel="noreferrer">Открыть первоисточник</a></article>{research.variant === "treatment" && <Suspense fallback={<p className="text-sm text-slate-500">Подгружаю разбор…</p>}><NewsCard item={item} /></Suspense>}<button onClick={() => setPhase("question")} className="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white">Перейти к вопросу</button></section>}
-    {phase === "question" && <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"><h2 className="text-lg font-semibold">Какое утверждение прямо подтверждено в материале?</h2><div className="mt-4 space-y-2">{options.map((option) => <label key={option.id} className="flex cursor-pointer gap-3 rounded border border-slate-200 p-3 text-sm"><input type="radio" name="answer" checked={answer === option.id} onChange={() => setAnswer(option.id)} />{option.label}</label>)}</div><p className="mt-6 text-sm font-medium">Насколько полезным был формат?</p><div className="mt-2 flex gap-2">{[1,2,3,4,5].map((value) => <button key={value} onClick={() => setRating(value)} className={`h-9 w-9 rounded border text-sm font-semibold ${rating === value ? "border-blue-600 bg-blue-600 text-white" : "border-slate-200"}`}>{value}</button>)}</div><button disabled={!answer || !rating} onClick={() => void finish()} className="mt-5 rounded-md bg-slate-950 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Завершить</button></section>}
-    {phase === "done" && <section className="rounded-lg border border-green-200 bg-green-50 p-5 text-green-900 shadow-sm"><h2 className="text-lg font-semibold">Спасибо за участие</h2><p className="mt-2 text-sm">Результат сохранён для пилотного исследования. Небольшая выборка не будет интерпретироваться как статистически достоверный вывод.</p><Link className="mt-4 inline-block text-sm font-semibold underline" to="/news/public">Вернуться к ленте</Link></section>}
+  return <section className="mx-auto max-w-3xl space-y-4 rounded-lg border bg-white p-6">
+    <h1 className="text-2xl font-bold">Исследование формата разбора</h1>
+    <p>Учебный материал: вымышленная ситуация, без инвестиционных рекомендаций.</p>
+    {error && <p role="alert" className="text-red-700">{error}</p>}
+    {phase === "consent" && <>
+      <p>Вы можете добровольно принять участие в исследовании формата синтетического задания FinPulse. Мы сохраняем
+        вариант, длительность, корректность ответа и оценку полезности, а также события показа, начала и завершения
+        задания. Они связаны с отдельным browser-local псевдонимным ID, не используемым обычной продуктовой аналитикой.
+        Через 90 дней исследовательские записи перестают использоваться;
+        ежедневная очистка обычно удаляет их в следующие 24 часа при работающем приложении. После простоя очистка
+        запускается при восстановлении приложения. Вы можете отказаться от участия, отозвать согласие и запросить
+        удаление связанных research-данных. Отказ не влияет на основную функциональность приложения.</p>
+      <p>Сохраняются только вариант, длительность, корректность и оценка полезности; текст ответа не сохраняется.
+        Задание действует один час.</p>
+      <p>Для безопасного отзыва после закрытия страницы браузер должен сохранять research ID и код удаления.
+        Без persistent browser storage задание не начнётся.</p>
+      <button disabled={busy} onClick={() => void begin()}>Соглашаюсь и начинаю задание</button>
+    </>}
+    {phase === "reading" && research && <>
+      <p>{research.material}</p>
+      {research.analysis && <aside className="rounded bg-blue-50 p-4"><h2>Дополнительный разбор</h2>
+        <p>{research.analysis}</p></aside>}
+      <button onClick={() => setPhase("question")}>Перейти к вопросу</button>
+    </>}
+    {phase === "question" && research && <>
+      <h2>{research.question}</h2>
+      {research.options.map(option => <label key={option.id} className="block p-2">
+        <input type="radio" name="answer" checked={answer === option.id}
+          onChange={() => setAnswer(option.id)} /> {option.label}
+      </label>)}
+      <label className="block">Насколько полезен формат?
+        <select value={rating} onChange={e => setRating(Number(e.target.value))}>
+          <option value={0}>Выберите оценку</option>
+          {[1, 2, 3, 4, 5].map(value => <option key={value} value={value}>{value}</option>)}
+        </select>
+      </label>
+      <button disabled={busy || !answer || !rating} onClick={() => void finish()}>Завершить</button>
+    </>}
+    {(consentActive || phase === "reading" || phase === "question" || phase === "done") && <button disabled={busy}
+      onClick={() => void withdraw()}>Отозвать согласие и удалить research-данные</button>}
+    {phase === "done" && <p>Спасибо! Результат сохранён. Пилотные данные ещё не доказывают эффект формата.</p>}
+    {phase === "withdrawn" && <p>Согласие отозвано, связанные research-данные удалены. Основная функциональность
+      FinPulse остаётся доступной.</p>}
   </section>;
 }

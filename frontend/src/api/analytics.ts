@@ -1,7 +1,7 @@
 import { api } from "./client";
 
 export type EventName =
-  | "session_started" | "registration_started" | "registration_completed" | "login_completed"
+  | "registration_started" | "registration_completed" | "login_completed"
   | "news_feed_viewed" | "news_card_clicked" | "news_detail_viewed" | "ai_analysis_viewed"
   | "ai_analysis_expanded" | "source_link_clicked" | "quote_viewed" | "search_performed"
   | "filter_applied" | "chat_started" | "chat_message_sent" | "chat_response_completed"
@@ -26,21 +26,40 @@ export function sendAnalyticsEvent(event: Record<string, unknown>) {
   return api.post("/analytics/events", event, { timeout: 3_000 });
 }
 
-export type ResearchStart = { experiment_id: string; variant: "control" | "treatment"; session_id: string };
+export type ResearchStart = {
+  experiment_id: string; variant: "control" | "treatment"; session_id: string;
+  task_id: string; material: string; question: string; options: { id: string; label: string }[];
+  analysis: string | null;
+};
+
+export type ResearchConsent = { deletion_token: string; expires_at: string; granted_at: string };
+
+export function grantAiSummaryResearchConsent(anonymous_id: string) {
+  return api.post<ResearchConsent>("/research/ai-summary/consent", { anonymous_id }).then((r) => r.data);
+}
 
 export function startAiSummaryResearch(news_slug: string, anonymous_id: string) {
   return api.post<ResearchStart>("/research/ai-summary/start", { news_slug, anonymous_id }).then((r) => r.data);
 }
 
 export function completeAiSummaryResearch(sessionId: string, payload: {
-  answer_option: "supported_fact" | "guaranteed_growth" | "investment_recommendation";
+  answer_option: string;
   usefulness_rating: number; anonymous_id: string;
 }) {
   return api.post<{ saved: boolean }>(`/research/ai-summary/${encodeURIComponent(sessionId)}/complete`, payload);
 }
 
+export function withdrawAiSummaryResearch(anonymous_id: string, deletion_token: string) {
+  return api.post<{ deleted: boolean }>("/research/ai-summary/withdraw", { anonymous_id, deletion_token })
+    .then((r) => r.data);
+}
+
 export function saveAiFeedback(payload: { news_slug: string; useful: boolean; factual_error: boolean }) {
   return api.put<{ saved: boolean }>("/ai-feedback", payload);
+}
+
+export function deleteAiFeedback(newsSlug: string) {
+  return api.delete<{ deleted: boolean }>(`/ai-feedback/${encodeURIComponent(newsSlug)}`);
 }
 
 export type SampleSizeRequest = {

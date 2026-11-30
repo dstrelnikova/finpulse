@@ -316,21 +316,71 @@ class FakeAnalyticsRepo:
     def __init__(self):
         self.events: list[dict] = []
         self.completed: dict | None = None
+        self.consented_subjects: set[str] = set()
+        self.consent_granted_at: dict[str, datetime] = {}
+        self.assignments: set[str] = set()
+        self.started_research: list[dict] = []
+        self.withdrawn = False
+        self.feedback: dict[tuple[int, str], dict] = {}
 
     def record(self, *, event: dict, user_id: int | None) -> bool:
+        if event["name"] in {"experiment_exposed", "research_task_started", "research_task_completed"}:
+            subject = f"anonymous:{event.get('anonymous_id')}"
+            if (
+                subject not in self.consented_subjects
+                or event["occurred_at"] < self.consent_granted_at[subject]
+                or event.get("research_consent_granted_at") != self.consent_granted_at[subject]
+            ):
+                from app.infrastructure.database.analytics_repo_impl import ResearchConsentRequired
+
+                raise ResearchConsentRequired("research consent is required")
         self.events.append({"event": event, "user_id": user_id})
         return True
 
+    def grant_research_consent(self, experiment_id: str, subject: str):
+        del experiment_id
+        self.consented_subjects.add(subject)
+        granted_at = datetime.now(UTC)
+        self.consent_granted_at[subject] = granted_at
+        return "test-deletion-token-0123456789abcdef", granted_at + timedelta(days=90), granted_at
+
+    def withdraw_research_consent(self, *, experiment_id: str, user_id, anonymous_id, deletion_token: str) -> bool:
+        del experiment_id
+        subject = f"user:{user_id}" if user_id is not None else f"anonymous:{anonymous_id}"
+        if subject not in self.consented_subjects or deletion_token != "test-deletion-token-0123456789abcdef":
+            return False
+        self.consented_subjects.remove(subject)
+        self.consent_granted_at.pop(subject, None)
+        self.events = [row for row in self.events if row["event"]["name"] not in {
+            "experiment_exposed", "research_task_started", "research_task_completed"
+        }]
+        self.completed = None
+        self.withdrawn = True
+        return True
+
     def assignment(self, experiment_id: str, subject: str) -> str:
-        del experiment_id, subject
+        del experiment_id
+        if subject not in self.consented_subjects:
+            from app.infrastructure.database.analytics_repo_impl import ResearchConsentRequired
+
+            raise ResearchConsentRequired("research consent is required")
+        self.assignments.add(subject)
         return "treatment"
 
+    def delete_feedback(self, *, user_id: int, news_slug: str) -> bool:
+        return self.feedback.pop((user_id, news_slug), None) is not None
+
     def start_research(self, **kwargs) -> str:
-        del kwargs
+        subject = f"anonymous:{kwargs['anonymous_id']}"
+        if subject not in self.consented_subjects:
+            from app.infrastructure.database.analytics_repo_impl import ResearchConsentRequired
+
+            raise ResearchConsentRequired("research consent is required")
+        self.started_research.append(kwargs)
         return "research-session-1"
 
     def get_research_session(self, session_id: str):
-        return SimpleNamespace(news_slug="market-brief") if session_id == "research-session-1" else None
+        return SimpleNamespace(news_slug="research-bond-v1") if session_id == "research-session-1" else None
 
     def complete_research(self, **kwargs) -> bool:
         self.completed = kwargs

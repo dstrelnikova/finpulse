@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { NewsItem, Impact, Confidence } from "../api/news";
 import { openExternalUrl } from "../utils/openExternalUrl";
 import { trackEvent } from "../utils/analytics";
-import { saveAiFeedback } from "../api/analytics";
+import { deleteAiFeedback, saveAiFeedback } from "../api/analytics";
 import { useAuth } from "../context/AuthContext";
 
 type Props = {
@@ -118,7 +118,7 @@ function formatNewsDate(asof: string | null) {
 
 export default function NewsCard({ item }: Props) {
   const { hasPermission } = useAuth();
-  const [feedbackStatus, setFeedbackStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [feedbackStatus, setFeedbackStatus] = useState<"idle" | "saving" | "deleting" | "saved" | "error">("idle");
   const cardRef = useRef<HTMLElement>(null);
   const analysisTracked = useRef(false);
 
@@ -297,6 +297,15 @@ export default function NewsCard({ item }: Props) {
       {hasPermission("news:read") && (
         <InlineFeedback
           status={feedbackStatus}
+          onDelete={async () => {
+            setFeedbackStatus("deleting");
+            try {
+              await deleteAiFeedback(item.slug);
+              setFeedbackStatus("idle");
+            } catch {
+              setFeedbackStatus("error");
+            }
+          }}
           onSend={async (useful, factualError) => {
             setFeedbackStatus("saving");
             try {
@@ -315,23 +324,29 @@ export default function NewsCard({ item }: Props) {
 
 function InlineFeedback({
   status,
+  onDelete,
   onSend,
 }: {
-  status: "idle" | "saving" | "saved" | "error";
+  status: "idle" | "saving" | "deleting" | "saved" | "error";
+  onDelete: () => Promise<void>;
   onSend: (useful: boolean, factualError: boolean) => Promise<void>;
 }) {
   if (status === "saved") {
-    return <p className="mt-4 border-t border-slate-100 pt-3 text-xs text-green-700">Спасибо - оценка сохранена.</p>;
+    return <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
+      <p className="text-xs text-green-700">Спасибо - оценка сохранена.</p>
+      <button onClick={() => void onDelete()} className="text-xs text-slate-600 underline">Удалить мою оценку</button>
+    </div>;
   }
   return (
     <div className="mt-4 flex flex-col gap-2 border-t border-slate-100 pt-3 sm:flex-row sm:items-center sm:justify-between">
       <div><p className="text-sm font-semibold text-slate-800">Полезен этот AI-разбор?</p><p className="text-xs text-slate-500">Оценка без комментария - никаких личных данных.</p></div>
       <div className="flex flex-wrap gap-2">
-        <button disabled={status === "saving"} onClick={() => void onSend(true, false)} className="rounded border border-green-200 bg-green-50 px-2.5 py-1.5 text-xs font-semibold text-green-800 disabled:opacity-50">Да</button>
-        <button disabled={status === "saving"} onClick={() => void onSend(false, false)} className="rounded border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-50">Не очень</button>
-        <button disabled={status === "saving"} onClick={() => void onSend(false, true)} className="rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-800 disabled:opacity-50">Есть ошибка</button>
+        <button disabled={status === "saving" || status === "deleting"} onClick={() => void onSend(true, false)} className="rounded border border-green-200 bg-green-50 px-2.5 py-1.5 text-xs font-semibold text-green-800 disabled:opacity-50">Да</button>
+        <button disabled={status === "saving" || status === "deleting"} onClick={() => void onSend(false, false)} className="rounded border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-50">Не очень</button>
+        <button disabled={status === "saving" || status === "deleting"} onClick={() => void onSend(false, true)} className="rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-800 disabled:opacity-50">Есть ошибка</button>
       </div>
-      {status === "error" && <p className="text-xs text-red-700">Не удалось сохранить.</p>}
+      {status === "error" && <p className="text-xs text-red-700">Не удалось выполнить действие.</p>}
+      {status === "deleting" && <p className="text-xs text-slate-600">Удаляем…</p>}
     </div>
   );
 }

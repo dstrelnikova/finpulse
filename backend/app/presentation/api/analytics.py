@@ -3,22 +3,29 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.infrastructure.database.analytics_repo_impl import AnalyticsRepositorySQL
+from app.infrastructure.database.analytics_repo_impl import AnalyticsRepositorySQL, ResearchConsentRequired
 from app.infrastructure.database.news_repo_impl import NewsRepositorySQL
 from app.infrastructure.dependencies import get_analytics_repo, get_news_repo
 from app.infrastructure.security.auth_jwt import decode_token
 from app.infrastructure.security.auth_jwt import get_current_user
 from app.infrastructure.security.authz import require_permissions
 from app.application.services.experiment_statistics import continuous_sample_size, proportion_sample_size
+from app.application.services.research_tasks import (
+    EXPERIMENT_ID, TASK_ID, MATERIAL, QUESTION, ANALYSIS, task_options, score,
+)
 from app.presentation.schemas.analytics import (
     AnalyticsOverviewOut,
     AiFeedbackIn,
     AiFeedbackOut,
     ProductEventIn,
+    ResearchConsentIn,
+    ResearchConsentOut,
     ResearchCompleteIn,
     ResearchCompleteOut,
     ResearchStartIn,
     ResearchStartOut,
+    ResearchWithdrawIn,
+    ResearchWithdrawOut,
     SampleSizeIn,
     SampleSizeOut,
     TrackEventOut,
@@ -26,7 +33,6 @@ from app.presentation.schemas.analytics import (
 
 router = APIRouter(tags=["Product Analytics"])
 security = HTTPBearer(auto_error=False)
-EXPERIMENT_ID = "FINPULSE-EXP-001"
 
 
 def optional_user_id(credentials: HTTPAuthorizationCredentials | None = Depends(security)) -> int | None:
@@ -52,8 +58,21 @@ def track_event(
         or payload.occurred_at < now - timedelta(days=7)
     ):
         raise HTTPException(status_code=422, detail="invalid event timestamp")
-    accepted = repo.record(event=payload.model_dump(), user_id=user_id)
+    try:
+        accepted = repo.record(event=payload.model_dump(), user_id=user_id)
+    except ResearchConsentRequired as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     return {"accepted": accepted, "duplicate": not accepted}
+
+
+@router.post("/research/ai-summary/consent", response_model=ResearchConsentOut)
+def grant_research_consent(
+    payload: ResearchConsentIn,
+    repo: AnalyticsRepositorySQL = Depends(get_analytics_repo),
+):
+    subject = f"anonymous:{payload.anonymous_id}"
+    deletion_token, expires_at, granted_at = repo.grant_research_consent(EXPERIMENT_ID, subject)
+    return {"deletion_token": deletion_token, "expires_at": expires_at, "granted_at": granted_at}
 
 
 @router.post(
@@ -63,45 +82,65 @@ def track_event(
 )
 def start_research(
     payload: ResearchStartIn,
-    user_id: int | None = Depends(optional_user_id),
     repo: AnalyticsRepositorySQL = Depends(get_analytics_repo),
-    news_repo: NewsRepositorySQL = Depends(get_news_repo),
 ):
-    if not user_id and not payload.anonymous_id:
-        raise HTTPException(status_code=422, detail="anonymous_id is required for anonymous research")
-    if not news_repo.get_public_by_slug(payload.news_slug):
-        raise HTTPException(status_code=404, detail="news item not found")
-    subject = f"user:{user_id}" if user_id else f"anonymous:{payload.anonymous_id}"
-    variant = repo.assignment(EXPERIMENT_ID, subject)
-    session_id = repo.start_research(
+    if not payload.anonymous_id:
+        raise HTTPException(status_code=422, detail="anonymous_id is required for research")
+    if payload.news_slug != TASK_ID:
+        raise HTTPException(status_code=404, detail="research task not found")
+    subject = f"anonymous:{payload.anonymous_id}"
+    try:
+        variant = repo.assignment(EXPERIMENT_ID, subject)
+        session_id = repo.start_research(
+            experiment_id=EXPERIMENT_ID, variant=variant, news_slug=payload.news_slug,
+            user_id=None, anonymous_id=payload.anonymous_id,
+        )
+    except ResearchConsentRequired as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {
+        "experiment_id": EXPERIMENT_ID, "variant": variant, "session_id": session_id,
+        "task_id": TASK_ID, "material": MATERIAL, "question": QUESTION, "options": task_options(session_id),
+        "analysis": ANALYSIS if variant == "treatment" else None,
+    }
+
+
+@router.post("/research/ai-summary/withdraw", response_model=ResearchWithdrawOut)
+def withdraw_research(
+    payload: ResearchWithdrawIn,
+    repo: AnalyticsRepositorySQL = Depends(get_analytics_repo),
+):
+    deleted = repo.withdraw_research_consent(
         experiment_id=EXPERIMENT_ID,
-        variant=variant,
-        news_slug=payload.news_slug,
-        user_id=user_id,
+        user_id=None,
         anonymous_id=payload.anonymous_id,
+        deletion_token=payload.deletion_token,
     )
-    return {"experiment_id": EXPERIMENT_ID, "variant": variant, "session_id": session_id}
+    if not deleted:
+        raise HTTPException(status_code=404, detail="research participation not found")
+    return {"deleted": True}
 
 
 @router.post("/research/ai-summary/{session_id}/complete", response_model=ResearchCompleteOut)
 def complete_research(
     session_id: str,
     payload: ResearchCompleteIn,
-    user_id: int | None = Depends(optional_user_id),
     repo: AnalyticsRepositorySQL = Depends(get_analytics_repo),
-    news_repo: NewsRepositorySQL = Depends(get_news_repo),
 ):
     session = repo.get_research_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="research session not found")
-    if not news_repo.get_public_by_slug(session.news_slug):
-        raise HTTPException(status_code=404, detail="news item not found")
+    try:
+        answer_correct = score(session_id, session.news_slug, payload.answer_option)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     return {
         "saved": repo.complete_research(
             session_id=session_id,
-            answer_correct=payload.answer_option == "supported_fact",
+            answer_correct=answer_correct,
             usefulness_rating=payload.usefulness_rating,
-            user_id=user_id,
+            user_id=None,
             anonymous_id=payload.anonymous_id,
         )
     }
@@ -127,6 +166,21 @@ def save_ai_feedback(
         factual_error=payload.factual_error,
     )
     return {"saved": True}
+
+
+@router.delete(
+    "/ai-feedback/{news_slug}",
+    dependencies=[Depends(require_permissions(["news:read"]))],
+)
+def delete_ai_feedback(
+    news_slug: str,
+    current_user=Depends(get_current_user),
+    repo: AnalyticsRepositorySQL = Depends(get_analytics_repo),
+):
+    deleted = repo.delete_feedback(user_id=current_user.id, news_slug=news_slug)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="feedback not found")
+    return {"deleted": True}
 
 
 @router.get(

@@ -21,6 +21,12 @@ class SuccessfulLLM:
         return "Облигация — это долг эмитента перед инвестором с условиями возврата денег."
 
 
+class FailingLLM:
+    async def chat_async(self, **kwargs):
+        del kwargs
+        raise RuntimeError("model unavailable")
+
+
 @pytest.mark.integration
 def test_chat_returns_503_when_model_is_unavailable(client, test_app, auth_headers_for):
     test_app.dependency_overrides[get_chat_use_case] = lambda: UnavailableChatUseCase()
@@ -99,3 +105,22 @@ def test_chat_saves_history_and_isolates_users(
     ]
     assert other_history.status_code == 200
     assert other_history.json() == []
+
+
+@pytest.mark.integration
+def test_chat_failure_persists_only_user_message_and_manual_retry_is_a_new_message(
+    client, test_app, auth_headers_for, fake_chat_message_repo,
+):
+    use_case = ChatWithLLM(llm=FailingLLM(), chat_repo=fake_chat_message_repo)
+    test_app.dependency_overrides[get_chat_use_case] = lambda: use_case
+    try:
+        headers = auth_headers_for("user@example.com")
+        first = client.post("/chat/send", headers=headers, json={"message": "Объясни купон"})
+        retry = client.post("/chat/send", headers=headers, json={"message": "Объясни купон"})
+        history = client.get("/chat/history", headers=headers)
+    finally:
+        test_app.dependency_overrides.pop(get_chat_use_case, None)
+
+    assert first.status_code == retry.status_code == 503
+    assert [item["role"] for item in history.json()] == ["user", "user"]
+    assert [item["content"] for item in history.json()] == ["Объясни купон", "Объясни купон"]
