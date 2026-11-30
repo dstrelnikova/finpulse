@@ -75,6 +75,55 @@ def _norm_choice(x: Optional[str], allowed: set[str]) -> Optional[str]:
     return None
 
 
+def _is_string_list(value: object, *, allow_empty: bool = False) -> bool:
+    return (
+        isinstance(value, list)
+        and (allow_empty or bool(value))
+        and all(isinstance(item, str) and item.strip() for item in value)
+    )
+
+
+def _has_base_news_contract(payload: dict) -> bool:
+    indicator = payload.get("indicator")
+    return (
+        isinstance(payload.get("summary"), str)
+        and bool(payload["summary"].strip())
+        and _is_string_list(payload.get("facts"))
+        and isinstance(payload.get("conclusion"), str)
+        and bool(payload["conclusion"].strip())
+        and _is_string_list(payload.get("explanation"))
+        and _is_string_list(payload.get("risks"))
+        and isinstance(indicator, dict)
+        and indicator.get("impact") in _ALLOWED_IMPACT
+        and indicator.get("confidence") in _ALLOWED_CONFIDENCE
+        and _is_string_list(indicator.get("rationale"))
+    )
+
+
+def _has_public_news_contract(payload: dict) -> bool:
+    indicator = payload.get("indicator")
+    quality = payload.get("quality")
+    return (
+        isinstance(payload.get("summary"), str)
+        and bool(payload["summary"].strip())
+        and _is_string_list(payload.get("facts"))
+        and isinstance(payload.get("market_meaning"), str)
+        and bool(payload["market_meaning"].strip())
+        and _is_string_list(payload.get("affected_segments"), allow_empty=True)
+        and _is_string_list(payload.get("risks"))
+        and isinstance(indicator, dict)
+        and indicator.get("impact") in _ALLOWED_IMPACT
+        and indicator.get("confidence") in _ALLOWED_CONFIDENCE
+        and indicator.get("importance") in _ALLOWED_CONFIDENCE
+        and _is_string_list(indicator.get("rationale"))
+        and isinstance(quality, dict)
+        and isinstance(quality.get("is_public_feed_worthy"), bool)
+        and isinstance(quality.get("is_technical_noise"), bool)
+        and isinstance(quality.get("reason"), str)
+        and bool(quality["reason"].strip())
+    )
+
+
 class GetNewsFeed:
     """
     Ежедневный обзор рынка РФ (MVP):
@@ -205,16 +254,15 @@ class GetNewsFeed:
             cached = self.cache_repo.get(cache_date=today, category=cache_category, url=url)
             if cached:
                 payload = _safe_json_loads(cached.payload_json)
-                if not isinstance(payload, dict):
-                    payload = {}
-                payload["_meta"] = {
-                    "asof": today.isoformat(),
-                    "title": cached.title,
-                    "source": cached.source,
-                    "url": cached.url,
-                    "hour_slot": hour_slot,
-                }
-                return payload
+                if isinstance(payload, dict) and _has_base_news_contract(payload):
+                    payload["_meta"] = {
+                        "asof": today.isoformat(),
+                        "title": cached.title,
+                        "source": cached.source,
+                        "url": cached.url,
+                        "hour_slot": hour_slot,
+                    }
+                    return payload
 
         parsed = urlparse(url)
         source_name = parsed.netloc or url
@@ -245,7 +293,7 @@ class GetNewsFeed:
                 prompt = self._make_base_prompt(category=category, raw_text=raw_text, user=user, audience=audience)
                 llm_out = self.llm.chat(prompt)
                 payload = _safe_json_loads(llm_out)
-                if not isinstance(payload, dict):
+                if not isinstance(payload, dict) or not _has_base_news_contract(payload):
                     payload = self._build_rules_payload(
                         title=title,
                         source=source_name,
@@ -448,7 +496,7 @@ class GetNewsFeed:
             prompt = self._make_public_rss_prompt(item=item, article_text=item_text, has_full_text=has_full_text)
             llm_out = self.llm.chat(prompt)
             payload = _safe_json_loads(llm_out)
-            if not isinstance(payload, dict):
+            if not isinstance(payload, dict) or not _has_public_news_contract(payload):
                 return fallback_payload
             payload = self._normalize_public_payload(payload=payload, fallback=fallback_payload)
             payload["_source_type"] = "rss+gigachat"
@@ -790,6 +838,7 @@ class GetNewsFeed:
                 f"Ссылка: {url}",
             ],
             "conclusion": "Показываем базовую карточку без AI-аналитики.",
+            "explanation": [reason],
             "risks": [
                 reason,
             ],
