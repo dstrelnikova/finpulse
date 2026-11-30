@@ -53,7 +53,7 @@ Dependency cache использует `requirements.txt` и `package-lock.json`.
 
 ## 6. Environment variables и secrets
 
-Backend tests используют только явно тестовые значения в `env` workflow. PostgreSQL service не поднимается: integration tests заменяют repositories dependency overrides. GigaChat/Ollama не вызываются реальной сетью.
+Backend tests используют только явно тестовые значения в `env` workflow. API integration tests используют dependency overrides; persistence tests подключаются к отдельному PostgreSQL 16 service через `FINPULSE_TEST_DATABASE_URL`. Каждый тест создаёт уникальную schema и удаляет только её после выполнения. Без этой переменной SQL-тесты пропускаются; CI задаёт её явно. Рабочую БД для этих тестов использовать нельзя. GigaChat/Ollama не вызываются реальной сетью.
 
 Production secrets в workflow отсутствуют. Playwright подменяет ответы API через `page.route`, поэтому сценарии не требуют реальной базы, GigaChat или Ollama. Если будущие отдельные integration tests потребуют GigaChat, ключ следует передавать как `${{ secrets.GIGACHAT_AUTH_KEY }}` и запускать такие проверки осознанно; текущему CI он не нужен.
 

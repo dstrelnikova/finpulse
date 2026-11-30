@@ -31,6 +31,7 @@ Backend публикует OpenAPI 3 через FastAPI. При прямом dev
 | POST | `/research/ai-summary/start` | Public/JWT optional | Старт отдельного research scenario |
 | POST | `/research/ai-summary/{session_id}/complete` | Public | Сохранение структурированного результата задания |
 | PUT | `/ai-feedback` | JWT + `news:read` | Структурированная оценка AI-разбора |
+| DELETE | `/ai-feedback/{news_slug}` | JWT + `news:read` | Удаление собственной структурированной оценки |
 
 `/robots.txt` и `/sitemap.xml` возвращают text/XML и исключены из OpenAPI.
 
@@ -70,6 +71,12 @@ Query: `limit` default 50, эффективный диапазон 1–100. Зн
 
 Query `limit` default 12, вручную ограничивается 1–20. Ответ 200 содержит `index`, `source`, UTC `fetched_at`, `fallback`, `items`. Недоступность MOEX — не HTTP-ошибка: `fallback=true`, тикеры сохранены, цены `null`.
 
+#### Независимый oracle и границы полей (проверено 2026-11-30)
+
+Приложение запрашивает `/iss/engines/stock/markets/shares/boards/TQBR/securities.json` для рынка shares, доски TQBR; это выборка текущих marketdata, не историческая доходность. Официальный [MOEX ALGOPACK market-data reference](https://moexalgo.github.io/docs/description/realtime/) разделяет `PREVPRICE` в `securities` (предыдущая цена) и `LAST`, `CHANGE`, `LASTTOPREVPRICE`, `UPDATETIME`, `TRADINGSTATUS` в `marketdata`; текущий запрос забирает первые два и последний из необходимых `LAST`/`CHANGE`/`UPDATETIME`. Официальная [Equities56 market-data specification](https://ftp.moex.com/pub/ClientsAPI/ASTS/Bridge_Interfaces/MarketData/Equities56_Info_English.htm) описывает `LAST` как цену последней сделки, `PREVPRICE` как последнюю цену предыдущего торгового дня, `CHANGE` как разницу `LAST` и цены закрытия. Проверено 2026-11-30. Источники описывают связанные MOEX инструменты/API; фактический live JSON именно запрашиваемого public ISS URL в этом проходе не получен.
+
+`LASTTOPREVPRICE` в официальной таблице описан как изменение последней цены относительно предыдущей, но его единица для share endpoint там не названа явно; приложение его не использует. `change_percent` derives `(LAST − PREVPRICE) / PREVPRICE × 100`, используя `CHANGE` как независимую проверку `LAST − CHANGE == PREVPRICE`; при нулевой базе, missing/non-finite значениях или противоречии процент не выдаётся. Это процентное изменение котировки относительно предыдущего close, не инвестиционная доходность. Synthetic fixtures для роста/падения/нуля, отсутствующих и некорректных/несогласованных значений добавлены в unit tests; фактический live JSON именно этого endpoint не удалось подтвердить при текущей проверке — NOT RUN.
+
 ### Профиль — `PATCH /profile`
 
 Все поля optional: `market` допускает только `RU` и фактически игнорируется при update; `investment_horizon`, `experience_level`, `risk_level` — enum; `tickers` проверяются regex, trim/uppercase/deduplicate; `sectors` — справочник, lowercase/deduplicate. Успех 200 `UserOut`; без/неверный JWT — 401; без permission — 403; неверные значения — 422.
@@ -82,6 +89,8 @@ Query `limit` default 12, вручную ограничивается 1–20. О
 
 `message`: 1–4000 символов. `chat_id` optional, но AS-IS игнорируется: используется default chat. Успех 200 `{"answer":"...","chat_id":1}`. Ошибки: 401, 403, 422; недоступность/неприемлемый ответ Ollama преобразуется в 503 `CHAT_MODEL_UNAVAILABLE`.
 
+При 503 пользовательское сообщение уже сохранено; сообщение ассистента не создаётся. UI показывает ошибку, пользовательская запись остаётся в списке и истории после повторной загрузки. Повторная отправка — отдельная операция и создаёт ещё одну user row; idempotency key и статус failed для сообщения не предусмотрены.
+
 `GET /chat/history?limit=50` принимает 1–200 и возвращает сообщения; `DELETE /chat/history` возвращает `{"ok":true,"deleted":N}`.
 
 ### Администрирование
@@ -92,11 +101,17 @@ Query `limit` default 12, вручную ограничивается 1–20. О
 
 ### Product analytics
 
+Research starts are idempotent for an active experiment/task/subject session. Completed or expired participation returns HTTP 409. Overview research counts and variant aggregates exclude historical EXP-001 sessions and include only EXP-002. Anonymous identity is browser-local and does not guarantee one physical participant.
+
+Current research contract (EXP-002): start accepts `news_slug="research-bond-v1"` as a versioned synthetic task ID and returns `task_id`, `material`, `question`, `options` and `analysis` (treatment only), plus session/variant metadata. Completion accepts one of that session's option IDs; unknown IDs/legacy task versions return 422. Sessions older than one hour cannot complete (`saved=false`). No live-news dependency is required for the current task. Repeated starts resume active participation; completed/expired participation returns 409.
+
+Research consent contract: `POST /research/ai-summary/consent` requires an `anonymous_id` and returns a random deletion token, grant timestamp, and 90-day expiry. The server stores only hashes of the subject and deletion token. Research telemetry must return the grant timestamp as `research_consent_granted_at`; the backend accepts it only if it exactly matches the currently active consent. This consent epoch prevents a queued event from an earlier participation period from becoming valid after a later consent, even if its client event timestamp is in the future. `POST /research/ai-summary/start`, completion and research-specific telemetry return 409 without active consent. `POST /research/ai-summary/withdraw` requires the same pseudonymous ID and deletion token, deletes research sessions, research events and assignment, then leaves a 90-day withdrawn consent state. It does not delete unrelated user data or financial news. If browser storage and the separately retained deletion token are both lost, the participant cannot safely self-identify their former pseudonymous record; the MVP deliberately does not use fingerprinting to recover it.
+
 `POST /analytics/events` accepts an allowlisted event name, client UUID, timestamp from the last seven days (or at most one day in the future), session/anonymous ID and at most 12 short scalar properties. Passwords, tokens, email, chat message/content and comments are rejected. Repeated `event_id` is idempotent and returns `{"accepted":false,"duplicate":true}` with 202.
 
 `GET /admin/product-analytics/overview?days=7` is admin-only through the dedicated permission and returns aggregates only. It is not a cohort/retention claim when there are too few events. `POST /admin/product-analytics/sample-size` accepts a pre-specified continuous (`std_dev`, `absolute_mde`) or binary (`baseline`, `expected`) metric and alpha/power; it is a fixed-horizon planning estimate, not a sequential stopping rule.
 
-`POST /research/ai-summary/start` creates a one-off pilot session with the participant's stable A/B variant. Completion derives elapsed time from server timestamps and correctness from a fixed answer-option ID; it stores only correctness and a 1–5 usefulness rating, never answer text. `PUT /ai-feedback` is available only to an authenticated user with `news:read`, is upserted per user/news item, and stores useful/error booleans only.
+`POST /research/ai-summary/start` creates a one-off pilot session with the participant's stable A/B variant. Completion derives elapsed time from server timestamps and correctness from a fixed answer-option ID; it stores only correctness and a 1–5 usefulness rating, never answer text. `PUT /ai-feedback` is available only to an authenticated user with `news:read`, is upserted per user/news item, and stores useful/error booleans only. The same user can delete their own record with `DELETE /ai-feedback/{news_slug}`; ownership is enforced in the repository query, and deleting an absent own row returns 404. Research withdrawal leaves this independent product feedback unchanged.
 
 ## Swagger/OpenAPI review
 

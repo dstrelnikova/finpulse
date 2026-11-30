@@ -12,6 +12,18 @@ jobs:
   backend:
     name: Backend checks
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: finpulse_test
+          POSTGRES_PASSWORD: isolated-test-only
+          POSTGRES_DB: finpulse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U finpulse_test -d finpulse_test"
+          --health-interval=5s --health-timeout=3s --health-retries=20
     defaults:
       run:
         working-directory: backend
@@ -28,6 +40,7 @@ jobs:
       ADMIN_EMAIL: admin@example.com
       NEWS_USE_LLM: "false"
       NEWS_LLM_FOR_PUBLIC_RSS: "false"
+      FINPULSE_TEST_DATABASE_URL: postgresql+psycopg2://finpulse_test:isolated-test-only@localhost:5432/finpulse_test
     steps:
       - name: Checkout
         uses: actions/checkout@v7

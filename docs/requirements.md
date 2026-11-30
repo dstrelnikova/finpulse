@@ -56,15 +56,17 @@ FinPulse — информационный веб-сервис для просм�
 | FR-07 | AS-IS | По валидному `POST /auth/logout` система должна удалить сохранённый refresh token текущего пользователя. |
 | FR-08 | AS-IS | Пользователь с правом `profile:update_own` должен изменять только свой профиль; тикеры нормализуются в верхний регистр и дедублируются, значения справочников валидируются. |
 | FR-09 | AS-IS | Пользователь с правом `chat:use` должен отправлять в Ollama сообщение длиной 1–4000 символов и получать ответ; недоступность модели должна давать HTTP 503. |
-| FR-10 | AS-IS | Успешный обмен чата должен сохраняться в default chat текущего пользователя. |
+| FR-10 | AS-IS | Сообщение каждого запроса чата сохраняется в default chat текущего пользователя до вызова AI. Успешный ответ сохраняется парой; при ошибке модели ответ ассистента не создаётся, API возвращает 503. Повторная отправка без operation ID является новым сообщением, не идемпотентным replay. |
 | FR-11 | AS-IS | Чтение истории должно возвращать 1–200 последних сообщений только default chat текущего пользователя. |
 | FR-12 | AS-IS | Пользователь с permission `admin_users:list` должен получать фильтруемый, сортируемый и пагинированный список пользователей; остальным возвращается HTTP 403. |
 | FR-13 | AS-IS | Пользователь с permission `admin_users:assign_role` должен заменять роли выбранного пользователя только значениями `user`, `pro`, `admin`; неизвестная роль/пользователь даёт HTTP 400. |
-| FR-14 | AS-IS | Пользователь с правом `news:list` должен получать персональную RSS-ленту, построенную с учётом профиля и кэша; при отключённом или недоступном GigaChat применяется rules-based анализ. |
+| FR-14 | AS-IS | Пользователь с правом `news:list` должен получать персональную RSS-ленту, построенную с учётом профиля и кэша; при отключённом/недоступном GigaChat или JSON-ответе, не соответствующем требуемой структуре, применяется rules-based анализ. Эта проверка структуры не доказывает фактическую корректность содержания. |
 | FR-15 | AS-IS | По `GET /meta/options` система должна возвращать допустимые рынки, категории, горизонты, уровни опыта/риска и секторы, используемые клиентом для ввода профиля. |
-| FR-16 | AS-IS | Система принимает минимизированные allowlisted product events без текстов чата, email, токенов и иных секретов; повторная отправка одного `event_id` идемпотентна. |
-| FR-17 | AS-IS | Только пользователь с `product_analytics:read` получает агрегированный dashboard продуктовой аналитики; публичный маршрут не раскрывает сырые события. |
-| FR-18 | AS-IS | Research mode назначает стабильный A/B-вариант, сохраняет только server-derived duration, correctness и rating; пользовательский ответ текстом не хранится. |
+| FR-16 | AS-IS | Система принимает только allowlisted product events и bounded scalar properties; произвольные ключи, тексты чата, email, токены и иные секреты отклоняются. Повтор одного `event_id` идемпотентен. Research-specific events дополнительно требуют действующего согласия; независимые product events относятся к описанным в privacy-контракте продуктовым сценариям. |
+| FR-17 | AS-IS | Только пользователь с `product_analytics:read` получает агрегированный dashboard; сырые события не выдаются через публичный или dashboard API. |
+| FR-18 | AS-IS | Research mode назначает стабильный A/B-вариант, сохраняет только server-derived duration, correctness и rating; текст ответа не хранится. Research start, completion и research-specific telemetry разрешены backend только при действующем добровольном согласии. |
+| FR-19 | APPROVED REQUIREMENT | `product_events`, `research_sessions` и `ai_feedback` актуальны 90 дней от server-side времени сбора/начала записи (`created_at` для product events и feedback, `started_at` для research sessions). После границы 90 дней строки исключаются из аналитики/research. Daily cleanup физически удаляет их при штатной работе обычно в следующие 24 часа; после простоя запускается при восстановлении приложения. Это продуктовая политика пилота, не законодательный срок. Withdrawal и подтверждённое удаление research-данных выполняются отдельно от cleanup. |
+| FR-20 | APPROVED REQUIREMENT | Аутентифицированный пользователь может удалить только собственную структурированную AI-оценку для новости. Research withdrawal не удаляет независимый AI feedback; повторное удаление отсутствующей оценки возвращает 404. |
 
 ## 9. Нефункциональные требования
 
@@ -85,6 +87,12 @@ FinPulse — информационный веб-сервис для просм�
 - публичная лента использует stale-while-revalidate и cooldown обновления;
 - публичный API не позволяет принудительно запускать обновление ленты; обновление выполняет внутренний scheduler;
 - `chat_id` присутствует в клиентском контракте, но AS-IS backend использует только default chat пользователя.
+- `session_started` не отправляется: его назначение не подтверждено, а research telemetry до явного consent запрещена.
+- `product_events` с категориями auth/news/quotes/search/chat/feedback — отдельная продуктовая telemetry; события `experiment_exposed`, `research_task_started` и `research_task_completed` относятся к research и блокируются backend без действующего consent.
+- Research pilot всегда использует отдельный browser-local research ID как participant key даже при активной учётной записи; он не совпадает с обычным product analytics ID, research consent/assignment/session/event не связываются с `user_id`. Удаление требует сохранённых research ID и deletion token.
+- Frontend начинает research только если research ID и deletion token сохраняются в persistent browser storage; если storage недоступен, backend consent немедленно отзывается, задание не начинается. Если сам запрос withdrawal недоступен, страница оставляет token в памяти, показывает ошибку и предлагает повторить отзыв до закрытия вкладки.
+- `ai_feedback` — отдельная структурированная продуктовая обратная связь через `/ai-feedback`, связана с `user_id`/новостью, а не с research session/assignment. Withdrawal из research её не удаляет; удаление аккаунта удаляет её по FK cascade. Для прямого запроса удаления только этой обратной связи отдельный API/flow не подтверждён.
+- При удалении account `ai_feedback` удаляется через CASCADE, но `product_events.user_id` и `research_sessions.user_id` имеют `ON DELETE SET NULL`; browser pseudonymous ID может остаться. `experiment_assignments` и hashed `research_consents.subject_key` не имеют FK на пользователя и очищаются по 90-дневной политике. Self-service account/data deletion endpoint не найден; пользовательское решение о удалении/анонимизации связанных product events/research records при account deletion требуется до внешнего пилота.
 
 ## 11. Ограничения и GAP
 
@@ -95,6 +103,10 @@ FinPulse — информационный веб-сервис для просм�
 - **GAP-05:** branch protection и обязательные status checks не подтверждены; наличие workflow само по себе не запрещает merge при FAIL.
 - **GAP-06:** persistent Docker volume содержит legacy-таблицу `files`, которой нет в текущих ORM-моделях и API.
 - **GAP-07:** `npm audit` после безопасного обновления зависимостей показывает 2 moderate проблемы React Router; исправление требует отдельного перехода на major version 7.
+- **GAP-08:** consent/deletion flow является продуктовой реализацией пилота, а не юридическим заключением о соответствии конкретной юрисдикции.
+- **GAP-09:** удаление данных анонимного исследовательского участника требует сохранённых browser-local pseudonymous ID и deletion token; после потери обоих MVP не может безопасно сопоставить прежние записи без скрытой идентификации.
+- **GAP-10:** persistent PostgreSQL volume нельзя считать мигрируемым на произвольную будущую схему: `create_all` создаёт отсутствующие таблицы, но не эволюционирует существующие таблицы/constraints; production-safe schema upgrade требует отдельного плана.
+- **GAP-11:** account deletion contract отсутствует; фактические FK по-разному удаляют `ai_feedback`, оставляют pseudonymous product/research rows и 90-дневные assignment/consent hashes. Не считать account deletion эквивалентом полной очистки данных.
 
 ## 12. Внешние зависимости
 

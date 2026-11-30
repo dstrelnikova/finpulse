@@ -16,6 +16,7 @@ FinPulse.zip
 
 backend/.pytest_cache/
 backend/.mypy_cache/
+backend/.coverage
 backend/__pycache__/
 backend/**/__pycache__/
 **/__pycache__/
@@ -26,6 +27,10 @@ frontend/playwright-report/
 frontend/test-results/
 frontend/src-tauri/target/
 frontend/src-tauri/gen/schemas/
+
+# Locally generated reports and temporary exports are not source artifacts.
+output/
+tmp/
 
 mobile/node_modules/
 mobile/.expo/

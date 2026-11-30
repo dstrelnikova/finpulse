@@ -57,7 +57,39 @@ Backend сначала читает `news`. При пустой витрине �
 
 ### Чат
 
-Backend строит prompt из профиля и последних сообщений, обращается к локальному Ollama, проверяет ответ и сохраняет обе стороны диалога. AS-IS параметр `chat_id` клиента не переключает сессию: используется default chat.
+`POST /chat/send` сохраняет user message, затем repository загружает до 12 последних записей по `user_id` и default chat; builder использует не более 8 history messages, до 500 символов на историю, 900 символов последнего вопроса и до 700 символов предыдущего ответа для anti-repeat. Указанные character limits не равны token budget. Prompt включает профиль рынка, горизонта, опыта, риска, до 8 тикеров и секторов. `chat_id` клиента не переключает сессию: используется default chat.
+
+## AI-контекст, промпты и фактические гарантии
+
+### GigaChat — новости
+
+```text
+RSS item / scraped article → category + audience/profile → prompt builder → GigaChat chat completions
+→ JSON parse + required-shape validation → field normalization → public news filtering/cache → API/UI
+                                             ↘ invalid / exception → rules-based fallback
+```
+
+- Персональный промпт: [`_make_base_prompt`](../backend/app/application/use_cases/summarize_article.py) (профиль пользователя вставляется только для personal audience; входной текст и профиль находятся в одном user message).
+- Публичный RSS промпт: [`_make_public_rss_prompt`](../backend/app/application/use_cases/summarize_article.py) (источник, категория, headline, RSS summary и до 8,000 символов текста; при отсутствии полного текста промпт требует low confidence).
+- Провайдер получает один `role=user` message, не отдельный system message. Config: model `GIGACHAT_MODEL` (default `GigaChat`), `temperature=0.05` для news, `top_p=0.85`, `max_tokens=GIGACHAT_NEWS_MAX_TOKENS` (default 700), `stream=false`, timeout 60 сек. Sync путь повторяет только HTTP 429 до `GIGACHAT_MAX_RETRIES` (default 2); async transport в этом class не повторяет 429.
+- JSON mode/schema не запрашивается у провайдера. Backend проверяет JSON parsing и обязательные типы/поля. Это не проверяет, что факты присутствуют в источнике, рыночная интерпретация обоснована, либо quality-классификация правильна. Public-feed filtering использует отдельные эвристики и поля `quality`.
+
+### Ollama — чат
+
+```text
+user message persisted → user-owned default-chat history + user profile → one concatenated prompt
+→ Ollama /api/generate → heuristic language/repetition/truncation checks → one repair attempt
+→ rules fallback for rejected response / 503 for transport failure → assistant history → UI
+```
+
+- Точный template: [`build_chat_context`](../backend/app/application/use_cases/chat/build_prompt.py); repair template и checks: [`ChatWithLLM`](../backend/app/application/use_cases/chat/chat_with_llm.py). История отделена по account и default chat репозиторием; plain text labels не являются role boundaries для модели.
+- Config: `OLLAMA_MODEL` (default `qwen2.5:1.5b`), `/api/generate`, `temperature=0.1`, `top_p=0.75`, `repeat_penalty=1.12`, `num_ctx=3072`, `num_predict=OLLAMA_CHAT_NUM_PREDICT` (default 700), timeout 180 сек. Character limits не подсчитывают токены и не гарантируют, что prompt + completion укладываются в контекст конкретной модели.
+- Проверка ответа основана на пустом тексте, списке запрещённых маркеров, CJK/латинице, повторяющихся пунктах, нескольких regex-противоречиях и признаках обрезки. Нет structured schema, citations, источников фактов или semantic grounding. Успешное прохождение heuristics не подтверждает финансовую точность или персональную пригодность.
+- В исходной реализации пользовательский вопрос, article content, история и repair-ответ передаются inline как текстовые блоки. Prompt injection не проверяется программно и остаётся риском для future evaluation; delimiters или отдельные role messages — кандидат, а не доказанное исправление качества.
+
+### Baseline
+
+Точные текущие prompt builders сохранены в исходном коде. Их воспроизводимый baseline — source revision `ee69ee3f4d095f5590524d5a416afc1db6e1620a`; SHA-256 prompt-function bodies и предложения evaluation записаны в [`AI evaluation`](../analytics/ai_evaluation/README.md). Это фиксирует текст и параметры исходного кода, но не воспроизводит исторический ответ без сохранённых входов, версии модели и provider state. Реальные запросы к моделям в этой проверке не отправлялись.
 
 ### Котировки
 
