@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import threading
 import time
+import math
 from typing import Any, Dict, List
 
 import requests
@@ -47,8 +48,8 @@ class MoexService:
         url = (
             f"{self.base_url}/engines/stock/markets/shares/boards/TQBR/securities.json"
             f"?iss.meta=off&iss.only=securities,marketdata"
-            f"&securities.columns=SECID,SHORTNAME"
-            f"&marketdata.columns=SECID,LAST,CHANGE,LASTTOPREVPRICE,UPDATETIME"
+            f"&securities.columns=SECID,SHORTNAME,PREVPRICE"
+            f"&marketdata.columns=SECID,LAST,CHANGE,UPDATETIME"
             f"&securities={sec_csv}"
         )
 
@@ -68,16 +69,17 @@ class MoexService:
             row = merged.get(t, {})
             last = self._to_float(row.get("LAST"))
             change = self._to_float(row.get("CHANGE"))
-            change_percent = self._to_float(row.get("LASTTOPREVPRICE"))
+            # MOEX's official field description defines CHANGE as LAST minus
+            # previous close. LASTTOPREVPRICE is not documented in the checked
+            # official source, so derive the relative quote change from known fields.
+            previous_close = self._to_float(row.get("PREVPRICE"))
             out.append(
                 MoexQuoteOut(
                     ticker=t,
                     short_name=self._to_str(row.get("SHORTNAME")),
                     last=last,
                     change=change,
-                    change_percent=(
-                        change_percent if change_percent is not None else self._calc_change_percent(last, change)
-                    ),
+                    change_percent=self._calc_change_percent(last, change, previous_close),
                     update_time=self._to_str(row.get("UPDATETIME")),
                 )
             )
@@ -122,18 +124,27 @@ class MoexService:
     @staticmethod
     def _to_float(v: Any) -> float | None:
         try:
-            return float(v) if v is not None else None
+            value = float(v) if v is not None else None
+            return value if value is not None and math.isfinite(value) else None
         except Exception:
             return None
 
     @staticmethod
-    def _calc_change_percent(last: float | None, change: float | None) -> float | None:
+    def _calc_change_percent(
+        last: float | None, change: float | None, previous_close: float | None = None
+    ) -> float | None:
         if last is None or change is None:
             return None
-        previous = last - change
+        inferred_previous = last - change
+        if previous_close is not None and not math.isclose(
+            inferred_previous, previous_close, rel_tol=1e-9, abs_tol=1e-9
+        ):
+            return None
+        previous = inferred_previous
         if previous == 0:
             return None
-        return (change / previous) * 100
+        percentage = (change / previous) * 100
+        return percentage if math.isfinite(percentage) else None
 
     @staticmethod
     def _to_str(v: Any) -> str | None:
