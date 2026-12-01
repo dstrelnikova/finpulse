@@ -73,7 +73,7 @@ def test_generic_fallback_does_not_use_dead_end_wording():
     assert "Давайте уточним запрос" in answer
 
 
-def test_investment_fallback_uses_filled_profile():
+def test_investment_fallback_uses_profile_without_personalized_trade_instructions():
     user = User(
         id=1,
         name="Darya",
@@ -88,11 +88,11 @@ def test_investment_fallback_uses_filled_profile():
 
     answer = ChatWithLLM._fallback_response("хочу инвестировать", user_profile=user)
 
-    assert "С учетом профиля" in answer
+    assert "Ваш профиль задаёт интересы" in answer
     assert "среднесрочный" in answer
     assert "средний" in answer
-    assert "SBER и YDEX" in answer
-    assert "сначала зафиксируйте цель" not in answer
+    assert "SBER и YDEX" not in answer
+    assert "доли или суммы" in answer
 
 
 def test_more_clarification_fallback_asks_useful_questions():
@@ -114,12 +114,11 @@ def test_amount_only_fallback_asks_for_goal_horizon_risk():
     assert "5%" not in answer
 
 
-def test_low_risk_amount_fallback_is_concrete():
+def test_low_risk_amount_fallback_does_not_assign_personal_amounts_or_securities():
     answer = ChatWithLLM._fallback_response("куда можно вложить 50000 рублей без сильных рисков?")
 
-    assert "30 000-35 000 рублей" in answer
-    assert "короткие ОФЗ" in answer
-    assert "акции как основу" in answer
+    assert "я не назначаю персональные бумаги, доли или суммы" in answer
+    assert "50000" not in answer
 
 
 def test_reused_investment_core_is_bad_for_alternative_request():
