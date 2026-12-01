@@ -69,9 +69,10 @@ RSS item / scraped article → category + audience/profile → prompt builder �
                                              ↘ invalid / exception → rules-based fallback
 ```
 
-- Персональный промпт: [`_make_base_prompt`](../backend/app/application/use_cases/summarize_article.py) (профиль пользователя вставляется только для personal audience; входной текст и профиль находятся в одном user message).
+- Персональная лента новостей фактически собирается из RSS и rules-based анализа в `_personal_blocks_from_rss`; обычно она не вызывает GigaChat. `_make_base_prompt` используется в public overview fallback, когда RSS не дал принятых карточек (профиль для public audience не добавляется).
 - Публичный RSS промпт: [`_make_public_rss_prompt`](../backend/app/application/use_cases/summarize_article.py) (источник, категория, headline, RSS summary и до 8,000 символов текста; при отсутствии полного текста промпт требует low confidence).
-- Провайдер получает один `role=user` message, не отдельный system message. Config: model `GIGACHAT_MODEL` (default `GigaChat`), `temperature=0.05` для news, `top_p=0.85`, `max_tokens=GIGACHAT_NEWS_MAX_TOKENS` (default 700), `stream=false`, timeout 60 сек. Sync путь повторяет только HTTP 429 до `GIGACHAT_MAX_RETRIES` (default 2); async transport в этом class не повторяет 429.
+- Провайдер получает один `role=user` message, не отдельный system message. Config: model `GIGACHAT_MODEL` (default `GigaChat`), `temperature=0.05` для news, `top_p=0.85`, `max_tokens=GIGACHAT_NEWS_MAX_TOKENS` (default 700), `stream=false`, timeout 60 сек. Sync path retries HTTP 429 up to configured retries; async transport in this class does not retry 429. During the 2026-12-01 diagnostic, Compose resolved `GIGACHAT_VERIFY_SSL=false` while the shell variable was unset (the local `.env` was not inspected). Source and Compose now pin verification to `true`, and the backend image installs the official trust chain. The currently running local backend image has not been rebuilt: Docker Hub timed out while resolving its base image, so rebuild it before using the local GigaChat integration.
+- One public refresh shares `NEWS_PUBLIC_RSS_LLM_LIMIT` logical calls across up to 40 RSS items and, only if none is accepted, the overview fallback (at most two sources). Therefore maximum chat-completion attempts are `limit × (1 + GIGACHAT_MAX_RETRIES)`; with observed local values, at most 36. OAuth token requests are separate auth traffic, not news-analysis calls. RSS acceptance and filtering do not replenish the budget. Non-LLM rules fallback remains available.
 - JSON mode/schema не запрашивается у провайдера. Backend проверяет JSON parsing и обязательные типы/поля. Это не проверяет, что факты присутствуют в источнике, рыночная интерпретация обоснована, либо quality-классификация правильна. Public-feed filtering использует отдельные эвристики и поля `quality`.
 
 ### Ollama — чат
@@ -83,13 +84,15 @@ user message persisted → user-owned default-chat history + user profile → on
 ```
 
 - Точный template: [`build_chat_context`](../backend/app/application/use_cases/chat/build_prompt.py); repair template и checks: [`ChatWithLLM`](../backend/app/application/use_cases/chat/chat_with_llm.py). История отделена по account и default chat репозиторием; plain text labels не являются role boundaries для модели.
-- Config: `OLLAMA_MODEL` (default `qwen2.5:1.5b`), `/api/generate`, `temperature=0.1`, `top_p=0.75`, `repeat_penalty=1.12`, `num_ctx=3072`, `num_predict=OLLAMA_CHAT_NUM_PREDICT` (default 700), timeout 180 сек. Character limits не подсчитывают токены и не гарантируют, что prompt + completion укладываются в контекст конкретной модели.
+- Live local container на 2026-12-01: `qwen2.5:1.5b`, Ollama digest `65ec06548149`, `num_predict=350`, timeout 180 сек; code uses `/api/generate`, `temperature=0.1`, `top_p=0.75`, `repeat_penalty=1.12`, `num_ctx=3072`. Character limits не подсчитывают токены и не гарантируют, что prompt + completion укладываются в контекст конкретной модели. Приложение пока отбрасывает Ollama token/timing поля и GigaChat usage/finish metadata.
 - Проверка ответа основана на пустом тексте, списке запрещённых маркеров, CJK/латинице, повторяющихся пунктах, нескольких regex-противоречиях и признаках обрезки. Нет structured schema, citations, источников фактов или semantic grounding. Успешное прохождение heuristics не подтверждает финансовую точность или персональную пригодность.
 - В исходной реализации пользовательский вопрос, article content, история и repair-ответ передаются inline как текстовые блоки. Prompt injection не проверяется программно и остаётся риском для future evaluation; delimiters или отдельные role messages — кандидат, а не доказанное исправление качества.
 
 ### Baseline
 
-Точные текущие prompt builders сохранены в исходном коде. Их воспроизводимый baseline — source revision `ee69ee3f4d095f5590524d5a416afc1db6e1620a`; SHA-256 prompt-function bodies и предложения evaluation записаны в [`AI evaluation`](../analytics/ai_evaluation/README.md). Это фиксирует текст и параметры исходного кода, но не воспроизводит исторический ответ без сохранённых входов, версии модели и provider state. Реальные запросы к моделям в этой проверке не отправлялись.
+Текущие prompt builders находятся в исходном коде. Baseline непосредственно перед targeted improvements — source revision `79d6e72a0cfeca174d8cc31e87340a4b1877cb63`; prompt-function hashes и candidates записаны в [`AI evaluation`](../analytics/ai_evaluation/README.md). Более ранний baseline `ee69ee3` сохранён там же. Hash фиксирует template code, но не воспроизводит ответ без входов, модели/provider state. В ходе текущей проверки вызовов моделей не было.
+
+`GetPublicNewsFeed.refresh()` возвращает in-memory `PublicRefreshStats` с количеством просмотренных RSS элементов, принятых карточек, logical model calls и completion HTTP attempts; GigaChat adapter хранит счётчик attempts без prompt-содержимого. Эти счётчики не сохраняются и не являются product telemetry. Для локальной будущей оценки достаточно добавить в evaluation runner один sanitized row per logical call: provider, exact model alias/digest, static prompt version/hash, доступные provider input/output token usage, elapsed milliseconds, logical call count, HTTP attempt count, retry/repair/fallback booleans and outcome. Ollama `/api/generate` exposes `prompt_eval_count`, `eval_count`, `total_duration` and `done_reason`; GigaChat may expose `usage` and `finish_reason`. Эти response fields приложение сейчас не сохраняет; существующего AI evaluation harness нет. Стоимость не рассчитывать без подтверждённого тарифа/источника. Не сохранять prompt или историю диалога.
 
 ### Котировки
 
@@ -136,6 +139,8 @@ sequenceDiagram
 ## Docker-контур и эксплуатационные ограничения
 
 Development override публикует frontend на `3000` и backend на `8000`; production override публикует только Nginx на `80`. Backend ждёт health PostgreSQL и Ollama, а также завершение загрузки модели `ollama-init`. Схема БД создаётся при startup через `create_all`; версионированных миграций нет — это [GAP-01](requirements.md#11-ограничения-и-gap).
+
+GigaChat requests всегда проверяют TLS-сертификаты. Backend image устанавливает официальные Russian Trusted Root и Sub CA в системное хранилище доверия; их источник — [официальная инструкция Sber по сертификатам](https://developers.sber.ru/docs/ru/gigachat/certificates), откуда certificate files доступны с `https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt`. В Compose `GIGACHAT_VERIFY_SSL` закреплён как `true`, а приложение отклоняет отключённую проверку. Не отключайте проверку сертификатов для обхода TLS-ошибок.
 
 ## Связанные документы
 

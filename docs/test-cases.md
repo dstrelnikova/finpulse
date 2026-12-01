@@ -267,6 +267,18 @@
 **Expected result:** в отдельной PostgreSQL schema удаляются только feedback, chat и RBAC-записи указанного user; связанные product events остаются с `user_id=NULL`; записи другого user сохраняются. Текущий API не предоставляет self-service account deletion.
 **Actual result:** PASS: persisted-state PostgreSQL test прошёл в изолированной временной test DB.
 
+## TC-33 — Shared GigaChat refresh call budget
+
+**Related requirement:** FR-21, NFR-03; **Related acceptance criterion:** AC-20
+**Expected result:** up to 40 RSS items cannot consume more than the configured logical model-call budget regardless of rejection rate; malformed output, unavailable model and rules fallback do not replenish it. A 429 may add only the configured bounded HTTP retries. If RSS accepts no item, public overview fallback receives only the remaining budget and uses rules analysis after exhaustion.
+**Actual result:** PASS: focused unit suite verified all 40 rejected, partial rejection, all accepted, malformed/unavailable model fallback, zero/maximum budget, two-source fallback and bounded 429 retry attempts. No real model calls were sent.
+
+## TC-34 — Educational chat contract for model and fallback
+
+**Related requirement:** FR-09; **Related acceptance criterion:** AC-19
+**Expected result:** chat prompt, repair and deterministic fallback explain asset classes/risks while avoiding individualized securities, allocations or amounts based on the saved profile.
+**Actual result:** PASS: targeted unit tests verify profile context remains available without repeating profile tickers as a buy suggestion and that low-risk amount fallback contains no assigned securities, allocations or amounts.
+
 ## Итог
 
 Historical run (2026-08-24): PASS: 16; FAIL: 0; BLOCKED: 0; NOT RUN: 0. Backend: 69 tests passed. Frontend: 9 Vitest tests и 3 Playwright E2E tests passed. Live Compose: регистрация/вход, профиль, Ollama-чат, история, публичные endpoints, PostgreSQL и reverse proxy проверены. Внешние RSS в момент live-проверки отвечали с timeout, поэтому публичная лента корректно вернула пустой массив через предусмотренную деградацию.
@@ -274,3 +286,5 @@ Historical run (2026-08-24): PASS: 16; FAIL: 0; BLOCKED: 0; NOT RUN: 0. Backend:
 Previous change check (2026-11-30): TC-17 and TC-18 reported passed; full backend lint and pytest reported 94 passed, 13 skipped; isolated PostgreSQL storage tests reported 12 passed, 3 deselected; frontend typecheck, unit/integration tests and production build reported passed. These are historical results, not evidence for the current diff.
 
 Current engineering pass (2026-11-30): Backend `pytest -ra`: 132 passed, 3 skipped; all skips are the opt-in synthetic dashboard diagnostic profile (`FINPULSE_RUN_PROFILE=1`), with one Starlette/httpx deprecation warning. Backend `flake8 app tests`: PASS. Frontend `npm run check` (typecheck + unit/integration): PASS, 9 unit + 9 integration tests; `npm run build`: PASS. Playwright Chromium E2E: 9 passed; API contracts are mocked and these browser tests do not verify backend persistence. Isolated PostgreSQL persistence and legacy-schema compatibility checks: PASS as recorded in TC-18–TC-32 and `docs/data-model.md`. GitHub Actions run: NOT RUN. npm/pip dependency advisory refresh: NOT RUN in final pass because package registries could not resolve via DNS; a prior npm audit report found two moderate React Router advisories. Live MOEX response: NOT RUN because the direct endpoint failed certificate validation; TLS validation was not disabled.
+
+Final regression pass (2026-12-01): backend `pytest -ra` against a disposable PostgreSQL 16 container on an isolated network: 145 passed, 3 skipped (the opt-in synthetic dashboard diagnostic profile), 1 Starlette/httpx deprecation warning; backend `flake8 app tests`: PASS. Frontend `npm run check`: PASS (9 unit + 9 integration tests and typecheck); production build: PASS. Playwright started but its 9 cases could not launch because the Chromium executable is not installed. `npm audit` could not resolve `registry.npmjs.org`; `pip-audit` is unavailable in the backend image and package network access was blocked. TLS checks validated GigaChat OAuth/legacy API endpoints and selected RSS hosts without credentials or generation requests. Full backend image rebuild was blocked by a Docker Hub TLS handshake timeout; the existing local backend container was not rebuilt.
