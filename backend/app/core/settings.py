@@ -1,6 +1,6 @@
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -55,6 +55,15 @@ class Settings(BaseSettings):
     ADMIN_EMAIL: str
     FRONTEND_BASE_URL: str = "http://localhost:3000"
     API_BASE_URL: str = "http://localhost:8000"
+
+    @field_validator("GIGACHAT_VERIFY_SSL", mode="before")
+    @classmethod
+    def require_gigachat_tls_verification(cls, value: Any) -> bool:
+        if value is True:
+            return True
+        if isinstance(value, str) and value.strip().lower() in {"true", "1", "yes", "on"}:
+            return True
+        raise ValueError("GIGACHAT_VERIFY_SSL must be true")
 
 
 settings = Settings()

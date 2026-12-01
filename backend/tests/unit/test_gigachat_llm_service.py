@@ -1,4 +1,7 @@
-from app.core.settings import settings
+import pytest
+from pydantic import ValidationError
+
+from app.core.settings import Settings, settings
 from app.infrastructure.llm.gigachat_llm_service import GigaChatLLMService
 
 
@@ -11,6 +14,24 @@ class _Response:
 
     def json(self):
         return self._payload
+
+
+def test_gigachat_tls_setting_accepts_compose_true_string_and_rejects_false():
+    required_settings = {
+        "POSTGRES_USER": "test",
+        "POSTGRES_PASSWORD": "test",
+        "POSTGRES_DB": "test",
+        "POSTGRES_HOST": "localhost",
+        "POSTGRES_PORT": 5432,
+        "SECRET_KEY": "test-secret",
+        "ALGORITHM": "HS256",
+        "ACCESS_EXPIRE_MINUTES": 5,
+        "REFRESH_EXPIRE_DAYS": 1,
+        "ADMIN_EMAIL": "test@example.test",
+    }
+    assert Settings(**required_settings, GIGACHAT_VERIFY_SSL="true").GIGACHAT_VERIFY_SSL is True
+    with pytest.raises(ValidationError):
+        Settings(**required_settings, GIGACHAT_VERIFY_SSL="false")
 
 
 def test_gigachat_service_gets_token_and_sends_chat(monkeypatch):
