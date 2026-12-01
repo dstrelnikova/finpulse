@@ -24,7 +24,7 @@ class GigaChatLLMService(ILLMService):
         self.oauth_url = settings.GIGACHAT_OAUTH_URL.strip()
         self.api_url = settings.GIGACHAT_API_URL.rstrip("/")
         self.timeout_sec = settings.GIGACHAT_TIMEOUT_SEC
-        self.verify_ssl = settings.GIGACHAT_VERIFY_SSL
+        self.verify_ssl = True
         self.min_request_interval_sec = settings.GIGACHAT_MIN_REQUEST_INTERVAL_SEC
         self.max_retries = settings.GIGACHAT_MAX_RETRIES
         self._token: str | None = None

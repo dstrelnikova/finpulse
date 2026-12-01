@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -36,7 +38,7 @@ class Settings(BaseSettings):
     GIGACHAT_OAUTH_URL: str = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
     GIGACHAT_API_URL: str = "https://gigachat.devices.sberbank.ru/api/v1"
     GIGACHAT_TIMEOUT_SEC: int = Field(default=60, ge=5, le=300)
-    GIGACHAT_VERIFY_SSL: bool = True
+    GIGACHAT_VERIFY_SSL: Literal[True] = True
     GIGACHAT_CHAT_MAX_TOKENS: int = Field(default=700, ge=128, le=4096)
     GIGACHAT_NEWS_MAX_TOKENS: int = Field(default=700, ge=128, le=4096)
     GIGACHAT_MIN_REQUEST_INTERVAL_SEC: float = Field(default=1.2, ge=0, le=30)

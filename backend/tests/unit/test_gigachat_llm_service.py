@@ -35,9 +35,11 @@ def test_gigachat_service_gets_token_and_sends_chat(monkeypatch):
 
     assert service.chat("ping") == "{\"ok\": true}"
     assert calls[0][1]["headers"]["Authorization"] == "Basic test-auth-key"
+    assert calls[0][1]["verify"] is True
     assert calls[0][1]["data"] == {"scope": "GIGACHAT_API_PERS"}
     assert calls[1][0] == "https://api.example.test/v1/chat/completions"
     assert calls[1][1]["headers"]["Authorization"] == "Bearer token"
+    assert calls[1][1]["verify"] is True
     assert calls[1][1]["json"]["model"] == "GigaChat"
 
 
