@@ -2,6 +2,7 @@ import json
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import List, Optional
 
@@ -56,6 +57,14 @@ _CONFIDENCE_RANK = {
 }
 
 
+@dataclass(frozen=True)
+class PublicRefreshStats:
+    rss_items_viewed: int
+    accepted_cards: int
+    logical_model_calls: int
+    http_attempts: int
+
+
 class GetPublicNewsFeed:
     def __init__(self, repo: NewsRepositorySQL, rss: RssNewsService, generator: GetNewsFeed):
         self.repo = repo
@@ -78,8 +87,8 @@ class GetPublicNewsFeed:
         self._refresh_public_in_background()
         return items
 
-    def refresh(self, *, force: bool = False) -> None:
-        self._refresh_public(force=force)
+    def refresh(self, *, force: bool = False) -> PublicRefreshStats:
+        return self._refresh_public(force=force)
 
     def _russian_items(self, limit: int) -> List[NewsBlockOut]:
         rows = self.repo.list_public(limit=limit * 10)
@@ -180,10 +189,21 @@ class GetPublicNewsFeed:
             out.append(fact)
         return out
 
-    def _refresh_public(self, *, force: bool) -> None:
-        rss_count = self._refresh_from_rss(limit=40)
-        if rss_count:
-            return
+    def _refresh_public(self, *, force: bool) -> PublicRefreshStats:
+        # A refresh has one shared logical-call budget: RSS analyses first, then
+        # the historical public-overview fallback may use only what remains.
+        call_budget = settings.NEWS_PUBLIC_RSS_LLM_LIMIT
+        logical_before = getattr(self.generator, "logical_model_calls", 0)
+        http_before = self._http_attempt_count()
+        viewed, accepted_count, rss_llm_calls = self._refresh_from_rss(limit=40, llm_budget=call_budget)
+        logical_after_rss = getattr(self.generator, "logical_model_calls", logical_before + rss_llm_calls)
+        if accepted_count:
+            return PublicRefreshStats(
+                rss_items_viewed=viewed,
+                accepted_cards=accepted_count,
+                logical_model_calls=logical_after_rss - logical_before,
+                http_attempts=self._http_attempt_count() - http_before,
+            )
 
         public_user = User(
             id=0,
@@ -191,17 +211,36 @@ class GetPublicNewsFeed:
             email="public@finpulse.local",
             password_hash="",
         )
-        self.generator.execute(public_user, force=force, audience="public")
+        self.generator.execute(
+            public_user, force=force, audience="public",
+            llm_call_budget=max(0, call_budget - rss_llm_calls),
+        )
+        logical_after = getattr(self.generator, "logical_model_calls", logical_after_rss)
+        return PublicRefreshStats(
+            rss_items_viewed=viewed,
+            accepted_cards=accepted_count,
+            logical_model_calls=logical_after - logical_before,
+            http_attempts=self._http_attempt_count() - http_before,
+        )
 
-    def _refresh_from_rss(self, limit: int) -> int:
-        count = 0
+    def _refresh_from_rss(
+        self, limit: int, *, llm_budget: int | None = None
+    ) -> tuple[int, int, int]:
+        viewed_count = 0
+        accepted_count = 0
+        logical_llm_calls = 0
         for item in self.rss.fetch_latest(limit=limit):
+            viewed_count += 1
             if looks_like_technical_news(item.title, item.summary, item.source):
                 continue
+            use_llm = llm_budget is None or logical_llm_calls < llm_budget
+            llm_enabled = use_llm and settings.NEWS_USE_LLM and settings.NEWS_LLM_FOR_PUBLIC_RSS
             payload = self.generator.build_public_rss_payload(
                 item,
-                use_llm=count < settings.NEWS_PUBLIC_RSS_LLM_LIMIT,
+                use_llm=llm_enabled,
             )
+            if llm_enabled:
+                logical_llm_calls += 1
             if not self._is_payload_public_worthy(payload):
                 continue
             self.repo.upsert_by_url(
@@ -215,8 +254,12 @@ class GetPublicNewsFeed:
                 category=item.category,
                 is_public=True,
             )
-            count += 1
-        return count
+            accepted_count += 1
+        return viewed_count, accepted_count, logical_llm_calls
+
+    def _http_attempt_count(self) -> int:
+        llm = getattr(self.generator, "llm", None)
+        return int(getattr(llm, "chat_http_attempts", 0))
 
     @staticmethod
     def _is_payload_public_worthy(payload: dict) -> bool:

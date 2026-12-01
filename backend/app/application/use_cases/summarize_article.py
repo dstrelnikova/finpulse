@@ -145,6 +145,7 @@ class GetNewsFeed:
         self.cache_repo = cache_repo
         self.news_repo = news_repo
         self.rss = rss
+        self.logical_model_calls = 0
 
     def _pick_sources(
         self,
@@ -244,6 +245,7 @@ class GetNewsFeed:
         *,
         audience: str,
         force: bool = False,
+        llm_call_budget: int | None = None,
     ) -> dict:
         now = datetime.now(timezone.utc)
         today = now.date()
@@ -279,7 +281,7 @@ class GetNewsFeed:
                 audience=audience,
                 reason="Источник временно недоступен",
             )
-        elif not settings.NEWS_USE_LLM:
+        elif not settings.NEWS_USE_LLM or llm_call_budget == 0:
             payload = self._build_rules_payload(
                 title=title,
                 source=source_name,
@@ -291,6 +293,7 @@ class GetNewsFeed:
         else:
             try:
                 prompt = self._make_base_prompt(category=category, raw_text=raw_text, user=user, audience=audience)
+                self.logical_model_calls += 1
                 llm_out = self.llm.chat(prompt)
                 payload = _safe_json_loads(llm_out)
                 if not isinstance(payload, dict) or not _has_base_news_contract(payload):
@@ -376,45 +379,63 @@ class GetNewsFeed:
 
         return payload
 
-    def execute(self, user: User, force: bool = False, audience: str = "personal") -> List[NewsBlock]:
+    def execute(
+        self,
+        user: User,
+        force: bool = False,
+        audience: str = "personal",
+        llm_call_budget: int | None = None,
+    ) -> List[NewsBlock]:
         if audience == "personal":
             rss_blocks = self._personal_blocks_from_rss(user=user)
             return rss_blocks
 
         sources = self._pick_sources(user=user, audience=audience, max_blocks=2)
-        payloads = [
-            self._get_or_build_base(
-                market=market,
-                category=category,
-                url=url,
-                user=user,
-                audience=audience,
-                force=force,
+        remaining_budget = llm_call_budget
+        payloads = []
+        for market, category, url in sources:
+            payloads.append(
+                self._get_or_build_base(
+                    market=market,
+                    category=category,
+                    url=url,
+                    user=user,
+                    audience=audience,
+                    force=force,
+                    llm_call_budget=remaining_budget,
+                )
             )
-            for market, category, url in sources
-        ]
+            if remaining_budget is not None and settings.NEWS_USE_LLM:
+                remaining_budget = max(0, remaining_budget - 1)
         return self._blocks_from_payloads(user=user, audience=audience, sources=sources, payloads=payloads)
 
-    async def execute_async(self, user: User, force: bool = False, audience: str = "personal") -> List[NewsBlock]:
+    async def execute_async(
+        self,
+        user: User,
+        force: bool = False,
+        audience: str = "personal",
+        llm_call_budget: int | None = None,
+    ) -> List[NewsBlock]:
         if audience == "personal":
             rss_blocks = await asyncio.to_thread(self._personal_blocks_from_rss, user)
             return rss_blocks
 
         sources = self._pick_sources(user=user, audience=audience, max_blocks=2)
-        payloads = await asyncio.gather(
-            *(
-                asyncio.to_thread(
-                    self._get_or_build_base,
-                    market,
-                    category,
-                    url,
-                    user,
-                    audience=audience,
-                    force=force,
-                )
-                for market, category, url in sources
-            )
-        )
+        remaining_budget = llm_call_budget
+        payloads = []
+        for market, category, url in sources:
+            payloads.append(await asyncio.to_thread(
+                self._get_or_build_base,
+                market,
+                category,
+                url,
+                user,
+                audience=audience,
+                force=force,
+                llm_call_budget=remaining_budget,
+            ))
+            if remaining_budget is not None and settings.NEWS_USE_LLM:
+                remaining_budget = max(0, remaining_budget - 1)
         return self._blocks_from_payloads(user=user, audience=audience, sources=sources, payloads=list(payloads))
 
     def _personal_blocks_from_rss(self, user: User, max_blocks: int = 4) -> List[NewsBlock]:
@@ -494,6 +515,7 @@ class GetNewsFeed:
 
         try:
             prompt = self._make_public_rss_prompt(item=item, article_text=item_text, has_full_text=has_full_text)
+            self.logical_model_calls += 1
             llm_out = self.llm.chat(prompt)
             payload = _safe_json_loads(llm_out)
             if not isinstance(payload, dict) or not _has_public_news_contract(payload):
