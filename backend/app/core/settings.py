@@ -28,6 +28,7 @@ class Settings(BaseSettings):
 
     OLLAMA_URL: str = "http://ollama:11434"
     OLLAMA_MODEL: str = "qwen2.5:1.5b"
+    CHAT_SAFE_MODE: bool = True
     OLLAMA_MAX_CONCURRENCY: int = Field(default=1, ge=1, le=8)
     OLLAMA_CHAT_TIMEOUT_SEC: int = Field(default=180, ge=5, le=600)
     OLLAMA_CHAT_NUM_PREDICT: int = Field(default=700, ge=128, le=4096)

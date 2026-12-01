@@ -28,6 +28,33 @@ class FailingLLM:
 
 
 @pytest.mark.integration
+def test_chat_safe_mode_returns_supported_definition_without_calling_model(
+    client, test_app, auth_headers_for, fake_chat_message_repo, monkeypatch,
+):
+    monkeypatch.setattr("app.core.settings.settings.CHAT_SAFE_MODE", True)
+    use_case = ChatWithLLM(llm=FailingLLM(), chat_repo=fake_chat_message_repo)
+    test_app.dependency_overrides[get_chat_use_case] = lambda: use_case
+    headers = auth_headers_for("user@example.com")
+    try:
+        response = client.post(
+            "/chat/send",
+            headers=headers,
+            json={"message": "Что такое облигация?"},
+        )
+        history = client.get("/chat/history", headers=headers)
+    finally:
+        test_app.dependency_overrides.pop(get_chat_use_case, None)
+
+    assert response.status_code == 200
+    assert "долговая ценная бумага" in response.json()["answer"]
+    assert "без генерации модели" in response.json()["answer"]
+    assert [(row["role"], row["content"]) for row in history.json()] == [
+        ("user", "Что такое облигация?"),
+        ("FinPulse", response.json()["answer"]),
+    ]
+
+
+@pytest.mark.integration
 def test_chat_returns_503_when_model_is_unavailable(client, test_app, auth_headers_for):
     test_app.dependency_overrides[get_chat_use_case] = lambda: UnavailableChatUseCase()
     try:
@@ -77,7 +104,9 @@ def test_chat_saves_history_and_isolates_users(
     test_app,
     auth_headers_for,
     fake_chat_message_repo,
+    monkeypatch,
 ):
+    monkeypatch.setattr("app.core.settings.settings.CHAT_SAFE_MODE", False)
     use_case = ChatWithLLM(llm=SuccessfulLLM(), chat_repo=fake_chat_message_repo)
     test_app.dependency_overrides[get_chat_use_case] = lambda: use_case
     try:
@@ -109,8 +138,9 @@ def test_chat_saves_history_and_isolates_users(
 
 @pytest.mark.integration
 def test_chat_failure_persists_only_user_message_and_manual_retry_is_a_new_message(
-    client, test_app, auth_headers_for, fake_chat_message_repo,
+    client, test_app, auth_headers_for, fake_chat_message_repo, monkeypatch,
 ):
+    monkeypatch.setattr("app.core.settings.settings.CHAT_SAFE_MODE", False)
     use_case = ChatWithLLM(llm=FailingLLM(), chat_repo=fake_chat_message_repo)
     test_app.dependency_overrides[get_chat_use_case] = lambda: use_case
     try:

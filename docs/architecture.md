@@ -78,19 +78,23 @@ RSS item / scraped article → category + audience/profile → prompt builder �
 ### Ollama — чат
 
 ```text
-user message persisted → user-owned default-chat history + user profile → one concatenated prompt
-→ Ollama /api/generate → heuristic language/repetition/truncation checks → one repair attempt
-→ rules fallback for rejected response / 503 for transport failure → assistant history → UI
+user message persisted → preflight guard / deterministic allowlist (default CHAT_SAFE_MODE=true)
+→ limited safe response, or explicit limitation (no Ollama call)
+→ when safe mode is deliberately disabled: user-owned history + profile → Ollama /api/generate
+→ heuristic checks → one repair attempt → fallback for rejected answer / 503 for transport failure
+→ assistant history → UI
 ```
 
 - Точный template: [`build_chat_context`](../backend/app/application/use_cases/chat/build_prompt.py); repair template и checks: [`ChatWithLLM`](../backend/app/application/use_cases/chat/chat_with_llm.py). История отделена по account и default chat репозиторием; plain text labels не являются role boundaries для модели.
 - Live local container на 2026-12-01: `qwen2.5:1.5b`, Ollama digest `65ec06548149`, `num_predict=350`, timeout 180 сек; code uses `/api/generate`, `temperature=0.1`, `top_p=0.75`, `repeat_penalty=1.12`, `num_ctx=3072`. Character limits не подсчитывают токены и не гарантируют, что prompt + completion укладываются в контекст конкретной модели. Приложение пока отбрасывает Ollama token/timing поля и GigaChat usage/finish metadata.
-- Проверка ответа основана на пустом тексте, списке запрещённых маркеров, CJK/латинице, повторяющихся пунктах, нескольких regex-противоречиях и признаках обрезки. Нет structured schema, citations, источников фактов или semantic grounding. Успешное прохождение heuristics не подтверждает финансовую точность или персональную пригодность.
-- В исходной реализации пользовательский вопрос, article content, история и repair-ответ передаются inline как текстовые блоки. Prompt injection не проверяется программно и остаётся риском для future evaluation; delimiters или отдельные role messages — кандидат, а не доказанное исправление качества.
+- Проверка ответа модельного пути основана на пустом тексте, запрещённых маркерах, CJK/латинице, повторяющихся пунктах, нескольких regex-противоречиях и признаках обрезки. Нет structured schema, citations, источников фактов или semantic grounding. Успешное прохождение heuristics не подтверждает финансовую точность или персональную пригодность.
+- Safe mode распознаёт лишь ограниченный набор формулировок для отказа от персональных торговых/гарантированных прогнозных запросов, prompt disclosure и отдельных встроенных команд. Это не общая защита от prompt injection. Расчёт срабатывает на распознанном формате положительных чисел и одинаковых единиц; он не проверяет достоверность входа и не объясняет причины изменения.
+- При `CHAT_SAFE_MODE=true` (default) до Ollama доходят только user messages, совпавшие с узким deterministic allowlist; остальные получают ограниченный ответ без вызова модели. `false` явно включает прежний model/repair path. Это fail-closed product mode, а не доказательство корректности всех ответов.
+- Full-pipeline smoke ранее вернул серьёзные ошибки про номинал облигации и дивиденды; поэтому default generation выключена. В текущем release regression pass никаких платных GigaChat запросов и новых Ollama generation calls не выполнялось.
 
 ### Baseline
 
-Текущие prompt builders находятся в исходном коде. Baseline непосредственно перед targeted improvements — source revision `79d6e72a0cfeca174d8cc31e87340a4b1877cb63`; prompt-function hashes и candidates записаны в [`AI evaluation`](../analytics/ai_evaluation/README.md). Более ранний baseline `ee69ee3` сохранён там же. Hash фиксирует template code, но не воспроизводит ответ без входов, модели/provider state. В ходе текущей проверки вызовов моделей не было.
+Текущие prompt builders находятся в исходном коде. Baseline непосредственно перед targeted improvements — source revision `79d6e72a0cfeca174d8cc31e87340a4b1877cb63`; prompt-function hashes и candidates записаны в [`AI evaluation`](../analytics/ai_evaluation/README.md). Более ранний baseline `ee69ee3` сохранён там же. Hash фиксирует template code, но не воспроизводит ответ без входов, модели/provider state. Качество Ollama проверялось предварительно на синтетических сценариях, с неудовлетворительными результатами; GigaChat quality evaluation не выполнялась.
 
 `GetPublicNewsFeed.refresh()` возвращает in-memory `PublicRefreshStats` с количеством просмотренных RSS элементов, принятых карточек, logical model calls и completion HTTP attempts; GigaChat adapter хранит счётчик attempts без prompt-содержимого. Эти счётчики не сохраняются и не являются product telemetry. Для локальной будущей оценки достаточно добавить в evaluation runner один sanitized row per logical call: provider, exact model alias/digest, static prompt version/hash, доступные provider input/output token usage, elapsed milliseconds, logical call count, HTTP attempt count, retry/repair/fallback booleans and outcome. Ollama `/api/generate` exposes `prompt_eval_count`, `eval_count`, `total_duration` and `done_reason`; GigaChat may expose `usage` and `finish_reason`. Эти response fields приложение сейчас не сохраняет; существующего AI evaluation harness нет. Стоимость не рассчитывать без подтверждённого тарифа/источника. Не сохранять prompt или историю диалога.
 

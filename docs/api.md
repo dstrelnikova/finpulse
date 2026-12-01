@@ -20,7 +20,7 @@ Backend публикует OpenAPI 3 через FastAPI. При прямом dev
 | GET | `/public/news/slug/{slug}` | Public | Новость по slug |
 | GET | `/public/moex/imoex/quotes` | Public | Выборка котировок |
 | GET | `/news/feed`, `/news/{news_id}` | JWT + `news:list` | Персональная лента/элемент |
-| POST | `/chat/send` | JWT + `chat:use` | Сообщение в Ollama |
+| POST | `/chat/send` | JWT + `chat:use` | Чат в ограниченном safe mode; Ollama generation отключена по умолчанию |
 | GET/DELETE | `/chat/history` | JWT + permission | История/очистка default chat |
 | GET | `/chat` | JWT + `chat:use` | Default chat session |
 | GET | `/admin/users` | JWT + `admin_users:list` | Фильтры и пагинация пользователей |
@@ -87,7 +87,7 @@ Query `limit` default 12, вручную ограничивается 1–20. О
 {"message":"Что влияет на банковский сектор?","chat_id":null}
 ```
 
-`message`: 1–4000 символов. `chat_id` optional, но AS-IS игнорируется: используется default chat. Успех 200 `{"answer":"...","chat_id":1}`. Ошибки: 401, 403, 422; недоступность/неприемлемый ответ Ollama преобразуется в 503 `CHAT_MODEL_UNAVAILABLE`.
+`message`: 1–4000 символов. `chat_id` optional, но AS-IS игнорируется: используется default chat. Успех 200 `{"answer":"...","chat_id":1}`. При `CHAT_SAFE_MODE=true` (значение по умолчанию) приложение не вызывает Ollama: оно отвечает на небольшой набор базовых определений и простых сравнительных расчётов, отклоняет распознаваемые персональные торговые/гарантированные прогнозные запросы и ограничивает остальные темы. Это не AI-анализ и не гарантия фактической корректности эвристик. При явном отключении safe mode сохраняется путь Ollama с существующими validation, одной попыткой repair и fallback; недоступность модели преобразуется в 503 `CHAT_MODEL_UNAVAILABLE`. Общие ошибки: 401, 403, 422.
 
 При 503 пользовательское сообщение уже сохранено; сообщение ассистента не создаётся. UI показывает ошибку, пользовательская запись остаётся в списке и истории после повторной загрузки. Повторная отправка — отдельная операция и создаёт ещё одну user row; idempotency key и статус failed для сообщения не предусмотрены.
 

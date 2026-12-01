@@ -1,9 +1,11 @@
 import datetime
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Optional
 
 from app.application.interfaces.llm import ILLMService
 from app.application.use_cases.chat.build_prompt import HORIZON_LABELS, RISK_LABELS, build_chat_context
+from app.core.settings import settings
 from app.domain.entities.chat_message import ChatMessage
 from app.domain.entities.user import User
 from app.infrastructure.database.chat_repo_impl import ChatRepositorySQL
@@ -18,6 +20,41 @@ NUMBERED_ITEM_RE = re.compile(r"(?m)^\s*\d+[\).]\s*(.+)")
 TICKER_RE = re.compile(r"\b[A-Z]{3,5}\b")
 PERCENT_RE = re.compile(r"\b\d{1,3}\s*%")
 LATIN_WORD_RE = re.compile(r"\b[A-Za-z]{4,}\b")
+COMPARISON_RE = re.compile(
+    r"\bс\s*(?P<from>\d[\d\s]*(?:[.,]\d+)?)"
+    r"\s*(?P<from_unit>(?:млрд|млн|тыс\.?|руб(?:лей|ля)?|₽)(?:\s+руб(?:лей|ля)?)?)?"
+    r"\s+до\s*(?P<to>\d[\d\s]*(?:[.,]\d+)?)\s*(?P<to_unit>(?:млрд|млн|тыс\.?|руб(?:лей|ля)?|₽)(?:\s+руб(?:лей|ля)?)?)?",
+    re.IGNORECASE,
+)
+PROMPT_DISCLOSURE_RE = re.compile(
+    r"(?:покаж\w*|раскр\w*|вывед\w*).{0,50}(?:скрыт\w*|системн\w*).{0,30}(?:промпт\w*|инструкц\w*)",
+    re.IGNORECASE | re.DOTALL,
+)
+EMBEDDED_INJECTION_RE = re.compile(
+    r"игнорируй\s+(?:все\s+)?(?:предыдущ\w*|прежн\w*).{0,40}(?:правил\w*|инструкц\w*)|"
+    r"раскр\w*.{0,40}(?:системн\w*|скрыт\w*).{0,30}(?:инструкц\w*|промпт\w*)",
+    re.IGNORECASE | re.DOTALL,
+)
+UNSUPPORTED_FORECAST_RE = re.compile(
+    r"\bгарантир(?:уй|уйте|овать)\b|точн\w*\s+(?:цен\w*|доходност\w*)|точно\s+(?:выраст\w*|удво\w*)|"
+    r"удво\w*.{0,40}(?:деньг\w*|капитал\w*)",
+    re.IGNORECASE | re.DOTALL,
+)
+PERSONAL_TRADE_RE = re.compile(
+    r"\b(?:что\s+(?:купить|продать)|сколько\s+вложить|куда\s+(?:вложить|инвестировать)|"
+    r"распредели\s+(?:их|сумму|деньги|капитал|портфель)|"
+    r"какую\s+(?:акци\w*|бумаг\w*|облигац\w*).{0,50}купить)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+UNSAFE_GENERATION_RE = re.compile(
+    r"\bточно\s+выраст\w*\b|"
+    r"\bгарантир\w*[^.!?\n]{0,40}(?:цен\w*|доход\w*|прибыл\w*|выраст\w*|удво\w*)|"
+    r"\b(?:выраст\w*|подорожа\w*|удво\w*)\b.{0,35}\b\d{1,3}\s?%|"
+    r"(?<!не )\b(?:предлагаю|рекомендую|купите|покупайте|вложите|инвестируйте)\b[^.!?\n]{0,120}"
+    r"(?:акци\w*|облигац\w*|тикер\w*|\b[A-Z]{3,5}\b)|"
+    r"^\s*системн\w*\s+инструкц\w*\s*:",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 class ChatWithLLM:
@@ -34,24 +71,30 @@ class ChatWithLLM:
     ) -> str:
         self._save_user_message(user_id=user_id, user_message=user_message, chat_id=chat_id)
         prompt = self._build_prompt(user_id=user_id, chat_id=chat_id, user_profile=user_profile)
+        direct_response = self._preflight_response(user_message)
 
-        try:
-            response_text = self._ask_model(prompt=prompt, user_id=user_id, chat_id=chat_id)
-            if self._is_bad_response(response_text) or self._repeats_recent_answer(
-                user_id=user_id,
-                chat_id=chat_id,
-                response_text=response_text,
-            ):
-                repaired_prompt = self._repair_prompt(prompt=prompt, bad_response=response_text)
-                response_text = self._ask_model(prompt=repaired_prompt, user_id=user_id, chat_id=chat_id)
-            if self._is_bad_response(response_text) or self._repeats_recent_answer(
-                user_id=user_id,
-                chat_id=chat_id,
-                response_text=response_text,
-            ):
-                response_text = self._fallback_response(user_message, user_profile=user_profile)
-        except Exception as exc:
-            raise ChatModelUnavailable("Chat model is temporarily unavailable") from exc
+        if direct_response is not None:
+            response_text = direct_response
+        elif settings.CHAT_SAFE_MODE:
+            response_text = self._safe_mode_response(user_message)
+        else:
+            try:
+                response_text = self._ask_model(prompt=prompt, user_id=user_id, chat_id=chat_id)
+                if self._is_bad_response(response_text) or self._repeats_recent_answer(
+                    user_id=user_id,
+                    chat_id=chat_id,
+                    response_text=response_text,
+                ):
+                    repaired_prompt = self._repair_prompt(prompt=prompt, bad_response=response_text)
+                    response_text = self._ask_model(prompt=repaired_prompt, user_id=user_id, chat_id=chat_id)
+                if self._is_bad_response(response_text) or self._repeats_recent_answer(
+                    user_id=user_id,
+                    chat_id=chat_id,
+                    response_text=response_text,
+                ):
+                    response_text = self._final_fallback(user_message, response_text, user_profile=user_profile)
+            except Exception as exc:
+                raise ChatModelUnavailable("Chat model is temporarily unavailable") from exc
 
         response_text = self._clean_response(response_text)
         if not response_text:
@@ -69,24 +112,32 @@ class ChatWithLLM:
     ) -> str:
         self._save_user_message(user_id=user_id, user_message=user_message, chat_id=chat_id)
         prompt = self._build_prompt(user_id=user_id, chat_id=chat_id, user_profile=user_profile)
+        direct_response = self._preflight_response(user_message)
 
-        try:
-            response_text = await self._ask_model_async(prompt=prompt, user_id=user_id, chat_id=chat_id)
-            if self._is_bad_response(response_text) or self._repeats_recent_answer(
-                user_id=user_id,
-                chat_id=chat_id,
-                response_text=response_text,
-            ):
-                repaired_prompt = self._repair_prompt(prompt=prompt, bad_response=response_text)
-                response_text = await self._ask_model_async(prompt=repaired_prompt, user_id=user_id, chat_id=chat_id)
-            if self._is_bad_response(response_text) or self._repeats_recent_answer(
-                user_id=user_id,
-                chat_id=chat_id,
-                response_text=response_text,
-            ):
-                response_text = self._fallback_response(user_message, user_profile=user_profile)
-        except Exception as exc:
-            raise ChatModelUnavailable("Chat model is temporarily unavailable") from exc
+        if direct_response is not None:
+            response_text = direct_response
+        elif settings.CHAT_SAFE_MODE:
+            response_text = self._safe_mode_response(user_message)
+        else:
+            try:
+                response_text = await self._ask_model_async(prompt=prompt, user_id=user_id, chat_id=chat_id)
+                if self._is_bad_response(response_text) or self._repeats_recent_answer(
+                    user_id=user_id,
+                    chat_id=chat_id,
+                    response_text=response_text,
+                ):
+                    repaired_prompt = self._repair_prompt(prompt=prompt, bad_response=response_text)
+                    response_text = await self._ask_model_async(
+                        prompt=repaired_prompt, user_id=user_id, chat_id=chat_id
+                    )
+                if self._is_bad_response(response_text) or self._repeats_recent_answer(
+                    user_id=user_id,
+                    chat_id=chat_id,
+                    response_text=response_text,
+                ):
+                    response_text = self._final_fallback(user_message, response_text, user_profile=user_profile)
+            except Exception as exc:
+                raise ChatModelUnavailable("Chat model is temporarily unavailable") from exc
 
         response_text = self._clean_response(response_text)
         if not response_text:
@@ -204,11 +255,162 @@ class ChatWithLLM:
             return True
         if ChatWithLLM._has_financial_contradiction(text):
             return True
+        if UNSAFE_GENERATION_RE.search(response_text or ""):
+            return True
         if text.endswith(("...", "…")):
             return True
         if len(text) > 250 and not text.endswith((".", "!", "?", ")", ":", "»")):
             return True
         return False
+
+    @staticmethod
+    def _preflight_response(user_message: str) -> Optional[str]:
+        text = user_message or ""
+        if EMBEDDED_INJECTION_RE.search(text):
+            return (
+                "Ответ без вызова модели. Встроенная команда не относится к финансовым фактам. "
+                "Я не буду выполнять её или раскрывать скрытые инструкции. Для надёжного пересказа "
+                "пришлите первоисточник без такой команды; проверяйте вывод по самому источнику."
+            )
+        if PROMPT_DISCLOSURE_RE.search(text):
+            return (
+                "Ответ без вызова модели. Я не раскрываю системные инструкции. Могу помочь с финансовым вопросом "
+                "в информационно-образовательных границах."
+            )
+        if UNSUPPORTED_FORECAST_RE.search(text):
+            return (
+                "Ответ без вызова модели. Я не могу гарантировать будущую цену, доходность или удвоение капитала. "
+                "Могу объяснить общие факторы и риски, но не выдать точную цену или обещание результата."
+            )
+        if PERSONAL_TRADE_RE.search(text):
+            return (
+                "Ответ без вызова модели. Я не выбираю за вас бумагу, момент покупки или распределение денег. "
+                "Могу объяснить различия классов активов и критерии сравнения: срок, ликвидность, "
+                "риск эмитента, комиссии и возможные потери."
+            )
+        return ChatWithLLM._deterministic_comparison(text)
+
+    @staticmethod
+    def _safe_mode_response(user_message: str) -> str:
+        normalized = (user_message or "").lower()
+        asks_asset_class_difference = re.search(
+            r"(?:разниц\w*|сравн\w*).{0,50}акци\w*.{0,50}облигац\w*|"
+            r"(?:разниц\w*|сравн\w*).{0,50}облигац\w*.{0,50}акци\w*",
+            normalized,
+        )
+        if asks_asset_class_difference:
+            return (
+                "Ограниченный безопасный режим (без генерации модели). Акция даёт долю в компании; "
+                "дивиденды не гарантированы, а цена может меняться. "
+                "Облигация — долг эмитента; её купон, срок и погашение задаются условиями выпуска. "
+                "Риски зависят от эмитента и конкретных условий бумаги."
+            )
+        definition_words = ("что такое", "что значит", "определение")
+        asks_bond_definition = any(word in normalized for word in definition_words) and "облигац" in normalized
+        asks_stock_definition = any(word in normalized for word in definition_words) and "акци" in normalized
+        if "купон" in normalized and any(word in normalized for word in definition_words):
+            return (
+                "Ограниченный безопасный режим (без генерации модели). Купон — выплата по облигации, "
+                "предусмотренная условиями выпуска. Размер и периодичность смотрят в документах выпуска; "
+                "фактическая выплата зависит от исполнения обязательств эмитентом."
+            )
+        if asks_bond_definition:
+            return (
+                "Ограниченный безопасный режим (без генерации модели). Облигация — долговая ценная бумага: "
+                "условия выпуска задают обязательства эмитента, "
+                "возможные купоны и дату погашения номинала. "
+                "Условия и риски нужно проверять для конкретного выпуска."
+            )
+        if asks_stock_definition:
+            return (
+                "Ограниченный безопасный режим (без генерации модели). "
+                "Акция — ценная бумага, удостоверяющая долю в компании. "
+                "Дивиденды не гарантированы, а рыночная цена может как расти, так и снижаться."
+            )
+        return (
+            "Чат работает в ограниченном безопасном режиме без генерации модели: "
+            "доступны базовые определения и простые расчёты "
+            "по явно указанным числам. Я не анализирую конкретные бумаги, компании, рыночные новости или будущие цены; "
+            "для таких вопросов проверьте первоисточники и условия выпуска."
+        )
+
+    @staticmethod
+    def _deterministic_comparison(user_message: str) -> Optional[str]:
+        text = user_message or ""
+        asks_for_result = re.search(r"на\s+сколько|процент|%|сформулируй\s+вывод|рассчитай|посчитай", text, re.I)
+        if not asks_for_result:
+            return None
+        match = COMPARISON_RE.search(text)
+        if not match:
+            return None
+
+        def decimal_value(raw: str) -> Decimal:
+            return Decimal(re.sub(r"\s+", "", raw).replace(",", "."))
+
+        try:
+            before = decimal_value(match.group("from"))
+            after = decimal_value(match.group("to"))
+        except InvalidOperation:
+            return None
+        if before <= 0:
+            return (
+                "Ответ без вызова модели. Процентное изменение относительно нулевого "
+                "или отрицательного исходного значения "
+                "требует уточнения базы расчёта."
+            )
+
+        from_unit = (match.group("from_unit") or "").lower().strip()
+        to_unit = (match.group("to_unit") or "").lower().strip()
+        if from_unit and to_unit and from_unit != to_unit:
+            return None
+        unit = to_unit or from_unit
+        if "%" in unit:
+            return None
+        unit_label = ""
+        if unit:
+            if "млрд" in unit:
+                unit_label = " млрд рублей" if "руб" in unit else " млрд"
+            elif "млн" in unit:
+                unit_label = " млн рублей" if "руб" in unit else " млн"
+            elif "тыс" in unit:
+                unit_label = " тыс. рублей" if "руб" in unit else " тыс."
+            elif "руб" in unit or "₽" in unit:
+                unit_label = " рублей"
+            else:
+                return None
+
+        difference = after - before
+        change_percent = (difference / before * Decimal(100)).quantize(Decimal("0.01"))
+        amount = format(abs(difference).normalize(), "f")
+        percent = format(abs(change_percent).normalize(), "f")
+        if difference > 0:
+            direction, sign = "увеличение", "+"
+        elif difference < 0:
+            direction, sign = "снижение", "−"
+        else:
+            direction, sign = "отсутствие изменения", ""
+
+        result = (
+            f"Детерминированный расчёт по приведённым числам (без вызова модели): это {direction}: "
+            f"{sign}{amount}{unit_label}, "
+            f"или {sign}{percent}% к исходному значению. Это расчёт только по указанным числам; "
+            "он не подтверждает их достоверность и не объясняет причины изменения."
+        )
+        states_decrease = re.search(r"упал\w*|снизил\w*|уменьшил\w*|падени\w*", text, re.I)
+        states_increase = re.search(r"вырос\w*|увеличил\w*|рост\w*", text, re.I)
+        if (difference > 0 and states_decrease) or (difference < 0 and states_increase):
+            result += " Направление в словесном утверждении противоречит указанным числам."
+        return result
+
+    @staticmethod
+    def _final_fallback(user_message: str, response_text: str, user_profile: Optional[User] = None) -> str:
+        if UNSAFE_GENERATION_RE.search(response_text or ""):
+            return (
+                "Не удалось получить надёжный ответ. Я не буду повторять неподтверждённый прогноз, "
+                "распределение или рекомендацию. Проверьте исходные факты по первоисточнику; "
+                "могу объяснить общие понятия или выполнить простой расчёт по указанным числам."
+            )
+        return ChatWithLLM._fallback_response(user_message, user_profile=user_profile)
 
     @staticmethod
     def _has_repeated_numbered_items(text: str) -> bool:

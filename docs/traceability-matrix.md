@@ -12,7 +12,7 @@
 | FR-06 | UC-02 | AC-06 | TC-05 |
 | FR-07 | UC-02 | AC-07 | TC-05 |
 | FR-08 | UC-03 | AC-08, AC-09 | TC-09, TC-10 |
-| FR-09 | UC-04 | AC-10, AC-11, AC-19 | TC-07, TC-08, TC-34 |
+| FR-09 | UC-04 | AC-10, AC-11, AC-19 | TC-07, TC-08, TC-34, TC-35 |
 | FR-10 | UC-04 | AC-10, AC-17 | TC-16, TC-23 |
 | FR-11 | UC-04 | AC-10 | TC-16 |
 | FR-12 | UC-05 | AC-12 | TC-11 |
