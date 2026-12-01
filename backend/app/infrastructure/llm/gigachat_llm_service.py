@@ -29,6 +29,7 @@ class GigaChatLLMService(ILLMService):
         self.max_retries = settings.GIGACHAT_MAX_RETRIES
         self._token: str | None = None
         self._expires_at: float = 0
+        self.chat_http_attempts = 0
         self._token_lock = threading.Lock()
         self._async_token_lock = asyncio.Lock()
 
@@ -163,6 +164,7 @@ class GigaChatLLMService(ILLMService):
         response = None
         for attempt in range(self.max_retries + 1):
             self._wait_for_rate_limit()
+            self.chat_http_attempts += 1
             response = requests.post(
                 f"{self.api_url}/chat/completions",
                 headers={
