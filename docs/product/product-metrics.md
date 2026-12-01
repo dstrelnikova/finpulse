@@ -1,17 +1,20 @@
 # Metrics framework and dictionary
 
-**North Star Metric — Weekly Users Completing Meaningful News Analysis (WUCMA):** уникальные субъекты за 7 дней, которые последовательно просмотрели карточку новости и AI-анализ, а в исследовательском сценарии завершили задание. Это приближение ценности, не доказательство понимания.
+**North Star candidate — Weekly Users Completing Meaningful News Analysis (WUCMA):** число уникальных product-analytics subjects за rolling 7-day window, у которых есть события в последовательности `news_feed_viewed` → `ai_analysis_viewed` → один из `source_link_clicked`, `feedback_submitted` или `research_task_completed`. Это поведенческий proxy вовлечённости, не измерение понимания и не фактически наблюдавшийся результат. Последний шаг не ограничен research completion.
 
-| Metric | Formula / window | Source | Caveat |
+| Metric | Formula / unit / window | Source | Caveat |
 |---|---|---|---|
-| Activation rate | users completing ordered meaningful scenario / active subjects, period | product events | не заменяет корректное понимание |
-| Feed→AI→value | unique ordered subjects who viewed feed, then AI card, then source/feedback/research action | funnel events | требует стабильной идентичности и не является retention |
-| DAU/WAU/MAU | distinct pseudonymous subjects in 1/7/30 days | events | anonymous ID может смениться |
-| D1/D7/D30 | cohort returned on exact/rolling day | events | показывать только при достаточном периоде/объёме |
-| AI success | completed responses / completed + failed | chat events | не измеряет factual quality |
-| AI latency | p50/p95 elapsed_ms | future server instrumentation | пока не собирается |
+| WUCMA (candidate) | Count distinct `u:{user_id}` or `a:{anonymous_id}` subjects reaching the ordered three-stage sequence within 7 rolling days | Product events; backend `_ordered_funnel` | Current last step also accepts a research completion; this does not prove comprehension or causality. Account and anonymous IDs are not stitched. |
+| Activation rate (dashboard label) | Unique subjects reaching the final ordered funnel step / unique subjects with any event in the selected period | Same product-event query and funnel | Denominator is period-active subjects, not registrations or eligible new users; interpret as an engagement proxy. |
+| Feed→AI→value | Per-stage unique subject count, each event at or after the prior stage; conversion is stage subjects / prior-stage subjects | `news_feed_viewed`, `ai_analysis_viewed`, then `source_link_clicked` or `feedback_submitted` or `research_task_completed` | A subject is counted once per stage; events before the preceding stage do not qualify. Not a retention metric. |
+| Active subjects (dashboard) | Distinct `user_id` or `anonymous_id` subjects with at least one event in the selected rolling 7/28/90-day window | Product events | Dashboard does not expose standard DAU/WAU/MAU; anonymous ID may change and a journey crossing login can split. This is not evidence of real usage. |
+| D1/D7/D30 | Cohort subjects with a later event on the specified day / cohort subjects | Product events, future cohort query | Not implemented in the dashboard; needs precise calendar/rolling-window and minimum-volume policy before use. |
+| AI response success rate | Count `chat_response_completed` events / (`chat_response_completed` + `chat_response_failed` events) in the selected period | Product events | Event-level request outcomes; does not measure factual quality. Lost events are absent from both numerator and denominator. |
+| AI latency | p50/p95 server-side elapsed time by request | Future server instrumentation | Not collected by current product analytics. |
+| Useful feedback rate | Structured feedback rows with `useful=true` / all structured feedback rows in the selected period | `ai_feedback` table | One user/news row is upserted; not an event-level survey response. |
+| Factual-error reports | Count structured feedback rows with `factual_error=true` in the selected period | `ai_feedback` table | A user-reported signal, not independently confirmed model error. |
 
-Денежные метрики (ARPU, CAC, LTV, unit economics) **not available**: монетизация и реальные затраты не подключены. Нельзя рассчитывать их из demo-событий.
+Денежные метрики (ARPU, CAC, LTV, unit economics) **not available**: монетизация и реальные затраты не подключены. Нельзя рассчитывать их из demo-событий. Реальные DAU/MAU, retention, activation, conversion или AI-success результаты участников не заявляются.
 
 ## Data governance
 
